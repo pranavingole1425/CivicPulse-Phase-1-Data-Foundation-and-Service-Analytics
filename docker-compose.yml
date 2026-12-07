@@ -1,0 +1,31 @@
+services:
+  civicpulse:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: civicpulse-app
+    ports:
+      - "${STREAMLIT_SERVER_PORT:-8501}:8501"
+    environment:
+      APP_NAME: ${APP_NAME:-CivicPulse}
+      APP_ENV: ${APP_ENV:-development}
+      APP_DEBUG: ${APP_DEBUG:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DUCKDB_PATH: ${DUCKDB_PATH:-/app/data/warehouse/civicpulse.duckdb}
+      DATA_RAW_DIR: ${DATA_RAW_DIR:-/app/data/raw}
+      DATA_STAGING_DIR: ${DATA_STAGING_DIR:-/app/data/staging}
+      DATA_VALIDATED_DIR: ${DATA_VALIDATED_DIR:-/app/data/validated}
+      DATA_REJECTED_DIR: ${DATA_REJECTED_DIR:-/app/data/rejected}
+      DATA_PROCESSED_DIR: ${DATA_PROCESSED_DIR:-/app/data/processed}
+      PARQUET_DIR: ${PARQUET_DIR:-/app/data/processed}
+      LOG_DIR: ${LOG_DIR:-/app/logs}
+      APP_LOG_FILE: ${APP_LOG_FILE:-/app/logs/civicpulse_app.log}
+      INGESTION_LOG_DIR: ${INGESTION_LOG_DIR:-/app/logs/ingestion}
+      REPORTS_DIR: ${REPORTS_DIR:-/app/reports}
+      STREAMLIT_SERVER_PORT: ${STREAMLIT_SERVER_PORT:-8501}
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./reports:/app/reports
+      - ./config:/app/config
+    restart: unless-stopped

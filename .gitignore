@@ -1,0 +1,72 @@
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environment variables and secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Local DuckDB & database files
+*.duckdb
+*.duckdb.wal
+*.db
+*.sqlite
+*.sqlite3
+
+# Client data, intermediate files, and generated sensitive outputs
+data/raw/*
+data/staging/*
+data/validated/*
+data/rejected/*
+data/processed/*
+data/warehouse/*
+!data/**/.gitkeep
+
+*.csv
+*.tsv
+*.parquet
+*.xlsx
+*.xls
+
+# Logs (may contain sensitive operational or diagnostic details)
+logs/*
+*.log
+!logs/.gitkeep
+!logs/ingestion/
+logs/ingestion/*
+!logs/ingestion/.gitkeep
+
+# Generated reports (may contain client-specific exports)
+reports/management/*
+reports/regulatory/*
+reports/data_quality/*
+!reports/**/.gitkeep
+
+# Temporary and OS files
+*.tmp
+*.bak
+*.swp
+*~
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

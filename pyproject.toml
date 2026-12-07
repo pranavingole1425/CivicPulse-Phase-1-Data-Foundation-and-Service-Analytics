@@ -1,0 +1,50 @@
+[project]
+name = "civicpulse"
+version = "0.1.0"
+description = "CivicPulse Phase 1: Water and Sewer Utility Service Analytics Platform for Kshipra Jal Seva Limited (KJSL), Ujjain."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+python_files = ["test_*.py", "*_test.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short --strict-markers"
+markers = [
+    "env: Environment and setup verification tests",
+    "unit: Fast unit tests",
+    "integration: Integration tests requiring DuckDB or filesystem fixtures",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests", "scripts", "dashboard"]
+exclude = [
+    ".venv",
+    "__pycache__",
+    "data",
+    "logs",
+    "reports",
+]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # handled by formatter where appropriate
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"

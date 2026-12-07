@@ -1,0 +1,30 @@
+# ==============================================================================
+# CivicPulse Phase 1 – Core Python Dependencies
+# ==============================================================================
+# Verified on Python 3.12.10 (Windows) and compatible with Python >=3.11,<3.13.
+# Top-level dependencies are pinned with compatible bounds so `pip install`
+# resolves cleanly across Windows developer machines, Docker (Linux), and CI.
+
+# Analytical Storage & Query Engine
+duckdb==2.0.1
+pyarrow==26.0.1
+
+# Data Processing & Numerical Computing
+pandas==3.1.2
+polars==2.2.0
+numpy==2.5.5
+
+# Schema & Row-Level Data Validation
+pandera==0.36.0
+
+# Configuration Management
+python-dotenv==1.2.4
+pydantic==2.14.4
+
+# Dashboard & Interactive Visualization
+streamlit==1.68.0
+plotly==7.2.0
+
+# Testing & Code Quality
+pytest==9.2.0
+ruff==0.17.6

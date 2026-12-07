@@ -50,7 +50,7 @@ CivicPulse/
 ├── docs/                   # Audit report, Git workflow, team guide, completion report
 ├── logs/                   # Application & ingestion run logs (gitignored)
 ├── reports/                # Management, regulatory, and data quality outputs (gitignored)
-├── scripts/                # Operational utility scripts (check_database.py)
+├── scripts/                # Operational utility scripts (check_database.py, run_pipeline.py)
 ├── sql/                    # Planned SQL DDL/analytics scripts (schema, dimensions, facts, daily, analytics)
 ├── src/
 │   ├── analytics/          # Planned KPI & SLA analytics modules
@@ -60,11 +60,12 @@ CivicPulse/
 │   ├── transformation/     # Planned staging-to-warehouse transforms
 │   ├── utils/              # Centralized config (config.py) & logger (logger.py)
 │   └── validation/         # Planned Pandera/row-level validation
-├── tests/                  # Pytest suites (test_environment.py + domain test packages)
+├── tests/                  # Pytest suites (test_environment.py, test_pipeline_stub.py + domain packages)
 ├── .dockerignore
 ├── .env.example
 ├── .gitignore
 ├── Dockerfile
+├── Makefile
 ├── docker-compose.yml
 ├── pyproject.toml
 ├── README.md
@@ -114,7 +115,36 @@ All paths and runtime settings are loaded via `src/utils/config.py`. Never commi
 
 ---
 
-## 7. Database Health Check
+## 7. Running the Pipeline Stub (`make run`) & Health Checks
+
+### One-Command Execution via GNU Make
+
+Where GNU `make` is installed (Linux, macOS, WSL, or Windows with Make):
+
+```bash
+make run
+```
+
+This executes `scripts/run_pipeline.py` using `.venv` (if present) and prints:
+
+```text
+CivicPulse pipeline environment is ready.
+```
+
+Additional `Makefile` targets: `make check-db`, `make test`, `make lint`, `make format`, `make docker-build`, `make docker-run`.
+
+### Windows Setup (When `make` Is Not Installed)
+
+To install GNU Make on Windows:
+- **Winget:** `winget install GnuWin32.Make` (then add `C:\Program Files (x86)\GnuWin32\bin` to `PATH`)
+- **Chocolatey:** `choco install make`
+- **Direct Python fallback (no `make` required):**
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_pipeline.py
+```
+
+### Database Health Check
 
 Verify DuckDB connectivity and execute a basic SQL query:
 
@@ -129,10 +159,10 @@ Expected output starts with `[OK] DuckDB connected successfully`.
 ## 8. Running Tests & Code Quality Checks
 
 ```powershell
-# Run all Pytest checks
+# Run all Pytest checks (or: make test)
 pytest -v
 
-# Run Ruff linter and formatting verification
+# Run Ruff linter and formatting verification (or: make lint / make format)
 ruff check src tests scripts dashboard
 ruff format --check src tests scripts dashboard
 ```
@@ -141,14 +171,21 @@ ruff format --check src tests scripts dashboard
 
 ## 9. Docker Base Setup
 
-`Dockerfile` and `docker-compose.yml` provide the base container environment with persistent volume mounts for `data/`, `logs/`, `reports/`, and `config/`.
+`Dockerfile` (based on `python:3.12-slim`) and `docker-compose.yml` provide the base container environment with persistent volume mounts for `data/`, `logs/`, `reports/`, and `config/`.
 
 ```powershell
+# Build the Docker image (or: make docker-build)
+docker build -t civicpulse:week1 .
+
+# Run the Week 1 pipeline stub inside a container (or: make docker-run)
+docker run --rm civicpulse:week1 python scripts/run_pipeline.py
+
+# Or build and start via Docker Compose
 docker compose build
 docker compose up -d
 ```
 
-> **Note:** Docker Desktop is not installed on the initial setup host, so container build/startup must be verified in an environment with Docker available before deployment milestones.
+> **Note:** Docker Desktop is not installed on the current setup host, so container build and execution remain unverified locally and must be tested in an environment with Docker available.
 
 ---
 

@@ -187,3 +187,131 @@ def test_out_of_order_loading_idempotency_and_reconciliation(tmp_path: Path) -> 
 
     history = fetch_ingestion_history(db_path=cfg.duckdb_path)
     assert len(history) == 5
+
+
+@pytest.mark.integration
+def test_complete_twelve_month_real_dataset_ingestion_reconciliation_and_idempotency(
+    tmp_path: Path,
+) -> None:
+    """Verify full 12-month real CSV ingestion, 31,845 reconciliation, reason codes & idempotency."""
+    from src.database.connection import duckdb_connection
+    from src.utils.config import PROJECT_ROOT
+    from src.validation.schemas import REASON_CODE_DESCRIPTIONS
+
+    real_raw = PROJECT_ROOT / "data" / "raw"
+    discovered = discover_monthly_files(real_raw)
+    if len(discovered) < 12:
+        pytest.skip("12 monthly KJSL raw CSV files not present in data/raw.")
+
+    cfg = Settings(
+        app_env="testing",
+        duckdb_path=tmp_path / "warehouse" / "full_12m.duckdb",
+        data_raw_dir=real_raw,
+        data_staging_dir=tmp_path / "data" / "staging",
+        data_validated_dir=tmp_path / "data" / "validated",
+        data_rejected_dir=tmp_path / "data" / "rejected",
+        data_processed_dir=tmp_path / "data" / "processed",
+        parquet_dir=tmp_path / "data" / "processed",
+        targets_file=real_raw / "KJSL_complaints_targets.csv",
+        log_dir=tmp_path / "logs",
+        app_log_file=tmp_path / "logs" / "app.log",
+        ingestion_log_dir=tmp_path / "logs" / "ingestion",
+        reports_dir=tmp_path / "reports",
+        snapshots_dir=tmp_path / "reports" / "regulatory" / "snapshots",
+    )
+    cfg.ensure_directories()
+
+    runs_first = ingest_all_months(settings=cfg)
+    assert len(runs_first) == 12
+    assert all(r.status == "SUCCESS" for r in runs_first)
+    for rec in runs_first:
+        assert rec.rows_read == rec.rows_loaded + rec.rows_rejected
+
+    total_read = sum(r.rows_read for r in runs_first)
+    total_loaded = sum(r.rows_loaded for r in runs_first)
+    total_rejected = sum(r.rows_rejected for r in runs_first)
+    assert total_read == 31845
+    assert total_loaded == 26634
+    assert total_rejected == 5211
+    assert total_read == total_loaded + total_rejected
+
+    val_df = pd.read_parquet(cfg.data_processed_dir / "validated_complaints.parquet")
+    rej_df = pd.read_parquet(cfg.data_rejected_dir / "rejected_records.parquet")
+    assert len(val_df) == total_loaded
+    assert len(rej_df) == total_rejected
+    assert set(rej_df["reason_code"]).issubset(set(REASON_CODE_DESCRIPTIONS.keys()))
+    assert {
+        "EXCLUDED_BILLING",
+        "EXCLUDED_TANKER_REQUEST",
+        "DUPLICATE_RECORD",
+        "CLOSE_BEFORE_OPEN",
+        "TEST_RECORD",
+    }.issubset(set(rej_df["reason_code"]))
+
+    # Zero PII in validated or rejected outputs
+    for col in ("consumer", "mobile", "CONSUMER", "MOBILE"):
+        assert col not in val_df.columns
+        assert col not in rej_df.columns
+
+    # Data quality summary files generated and reconciled
+    dq_csv = cfg.reports_dir / "data_quality" / "data_quality_summary.csv"
+    dq_md = cfg.reports_dir / "data_quality" / "data_quality_note.md"
+    assert dq_csv.is_file()
+    assert dq_md.is_file()
+    assert int(pd.read_csv(dq_csv)["row_count"].sum()) == total_rejected
+
+    # DuckDB ingestion_log and data_quality_log reconciled
+    with duckdb_connection(db_path=cfg.duckdb_path, read_only=True) as conn:
+        log_totals = conn.execute(
+            "SELECT SUM(rows_read), SUM(rows_loaded), SUM(rows_rejected) FROM ingestion_log"
+        ).fetchone()
+        dq_total = conn.execute("SELECT SUM(row_count) FROM data_quality_log").fetchone()
+    assert tuple(int(x) for x in log_totals) == (31845, 26634, 5211)
+    assert int(dq_total[0]) == 5211
+
+    # Second run must be 100% idempotent (skip all 12 months, zero changes)
+    runs_second = ingest_all_months(settings=cfg)
+    assert len(runs_second) == 12
+    assert all(r.status == "SKIPPED_ALREADY_LOADED" for r in runs_second)
+    assert sum(r.rows_loaded for r in runs_second) == 0
+    assert sum(r.rows_rejected for r in runs_second) == 0
+    val_after = pd.read_parquet(cfg.data_processed_dir / "validated_complaints.parquet")
+    pd.testing.assert_frame_equal(val_df, val_after)
+
+
+@pytest.mark.integration
+def test_out_of_order_real_month_september_tz_adjustment(tmp_path: Path) -> None:
+    """Verify loading 2026-09 directly out of order applies +05:30 IST normalization cleanly."""
+    from src.utils.config import PROJECT_ROOT
+
+    real_raw = PROJECT_ROOT / "data" / "raw"
+    if "2026-09" not in discover_monthly_files(real_raw):
+        pytest.skip("KJSL_complaints_2026_09.csv not present in data/raw.")
+
+    cfg = Settings(
+        app_env="testing",
+        duckdb_path=tmp_path / "warehouse" / "sept.duckdb",
+        data_raw_dir=real_raw,
+        data_staging_dir=tmp_path / "data" / "staging",
+        data_validated_dir=tmp_path / "data" / "validated",
+        data_rejected_dir=tmp_path / "data" / "rejected",
+        data_processed_dir=tmp_path / "data" / "processed",
+        parquet_dir=tmp_path / "data" / "processed",
+        targets_file=real_raw / "KJSL_complaints_targets.csv",
+        log_dir=tmp_path / "logs",
+        app_log_file=tmp_path / "logs" / "app.log",
+        ingestion_log_dir=tmp_path / "logs" / "ingestion",
+        reports_dir=tmp_path / "reports",
+        snapshots_dir=tmp_path / "reports" / "regulatory" / "snapshots",
+    )
+    cfg.ensure_directories()
+
+    rec = ingest_month("2026-09", settings=cfg)
+    assert rec.status == "SUCCESS"
+    assert rec.rows_read == 3484
+    assert rec.rows_read == rec.rows_loaded + rec.rows_rejected
+
+    sept_df = pd.read_parquet(cfg.data_processed_dir / "validated_2026-09.parquet")
+    assert len(sept_df) == rec.rows_loaded
+    assert bool(sept_df["is_tz_adjusted"].all())
+    assert (sept_df["tz_adjustment_note"] == "UTC_TO_IST_PLUS_0530").all()

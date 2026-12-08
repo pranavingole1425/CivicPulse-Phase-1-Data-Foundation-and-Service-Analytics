@@ -8,6 +8,7 @@ protection, safe forced reprocessing, and combined Parquet consolidation.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import time
 from datetime import datetime
@@ -89,9 +90,84 @@ def _load_existing_comp_nos(processed_dir: Path, exclude_month: str) -> set[str]
         month_tag = pq.stem.replace("validated_", "")
         if month_tag == exclude_month:
             continue
-        df = pd.read_parquet(pq, columns=["comp_no"])
+        df = pd.read_parquet(pq, columns=["comp_no"], memory_map=False)
         comp_nos.update(df["comp_no"].astype(str).tolist())
     return comp_nos
+
+
+def _write_parquet_atomic(df: pd.DataFrame, target_path: Path) -> None:
+    """Write a DataFrame to Parquet via temp file + atomic replace (Windows-safe)."""
+    tmp_path = target_path.with_name(f".{target_path.name}.tmp")
+    df.to_parquet(tmp_path, index=False)
+    os.replace(tmp_path, target_path)
+
+
+def export_data_quality_note(rejected_df: pd.DataFrame, settings: Settings) -> tuple[Path, Path]:
+    """Write consolidated PII-free data quality summary CSV and Markdown note."""
+    dq_dir = settings.reports_dir / "data_quality"
+    dq_dir.mkdir(parents=True, exist_ok=True)
+    summary_csv = dq_dir / "data_quality_summary.csv"
+    note_md = dq_dir / "data_quality_note.md"
+
+    if rejected_df.empty:
+        summary_df = pd.DataFrame(
+            columns=["reporting_month", "reason_code", "row_count", "sample_comp_nos"]
+        )
+    else:
+        rows: list[dict[str, object]] = []
+        for (month, code), grp in rejected_df.groupby(
+            ["reporting_month", "reason_code"], sort=True
+        ):
+            samples = [c for c in grp["comp_no"].dropna().astype(str).tolist() if c][:3]
+            rows.append(
+                {
+                    "reporting_month": str(month),
+                    "reason_code": str(code),
+                    "row_count": int(len(grp)),
+                    "sample_comp_nos": ", ".join(samples),
+                }
+            )
+        summary_df = pd.DataFrame(rows).sort_values(
+            ["reporting_month", "row_count"], ascending=[True, False]
+        )
+
+    summary_df.to_csv(summary_csv, index=False)
+
+    lines = [
+        "# CivicPulse Phase 1 – Data Quality & Quarantine Note",
+        "",
+        f"- **Total Quarantined / Excluded Rows:** {len(rejected_df):,}",
+        "",
+    ]
+    if not summary_df.empty:
+        by_code = (
+            summary_df.groupby("reason_code", as_index=False)["row_count"]
+            .sum()
+            .sort_values("row_count", ascending=False)
+        )
+        lines.extend(
+            [
+                "## Totals by Reason Code",
+                "| Reason Code | Rows |",
+                "| :--- | ---: |",
+            ]
+        )
+        for r in by_code.itertuples(index=False):
+            lines.append(f"| {r.reason_code} | {int(r.row_count):,} |")
+        lines.extend(
+            [
+                "",
+                "## Monthly Breakdown with Sample Complaint Numbers (Zero PII)",
+                "| Reporting Month | Reason Code | Rows | Sample `COMP_NO` |",
+                "| :--- | :--- | ---: | :--- |",
+            ]
+        )
+        for r in summary_df.itertuples(index=False):
+            lines.append(
+                f"| {r.reporting_month} | {r.reason_code} | {int(r.row_count):,} | {r.sample_comp_nos} |"
+            )
+    note_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return summary_csv, note_md
 
 
 def _consolidate_monthly_parquets(settings: Settings) -> tuple[Path, Path]:
@@ -104,20 +180,26 @@ def _consolidate_monthly_parquets(settings: Settings) -> tuple[Path, Path]:
     rejected_all_csv = settings.data_rejected_dir / "rejected_records.csv"
 
     if validated_parts:
-        val_df = pd.concat([pd.read_parquet(p) for p in validated_parts], ignore_index=True)
+        val_df = pd.concat(
+            [pd.read_parquet(p, memory_map=False) for p in validated_parts], ignore_index=True
+        )
         val_df = val_df.sort_values(["reg_dt", "comp_no"]).reset_index(drop=True)
-        val_df.to_parquet(validated_all_path, index=False)
+        _write_parquet_atomic(val_df, validated_all_path)
     else:
-        pd.DataFrame().to_parquet(validated_all_path, index=False)
+        _write_parquet_atomic(pd.DataFrame(), validated_all_path)
 
     if rejected_parts:
-        rej_df = pd.concat([pd.read_parquet(p) for p in rejected_parts], ignore_index=True)
-        rej_df.to_parquet(rejected_all_path, index=False)
+        rej_df = pd.concat(
+            [pd.read_parquet(p, memory_map=False) for p in rejected_parts], ignore_index=True
+        )
+        _write_parquet_atomic(rej_df, rejected_all_path)
         rej_df.to_csv(rejected_all_csv, index=False)
     else:
-        pd.DataFrame().to_parquet(rejected_all_path, index=False)
-        pd.DataFrame().to_csv(rejected_all_csv, index=False)
+        rej_df = pd.DataFrame()
+        _write_parquet_atomic(rej_df, rejected_all_path)
+        rej_df.to_csv(rejected_all_csv, index=False)
 
+    export_data_quality_note(rej_df, settings=settings)
     return validated_all_path, rejected_all_path
 
 
@@ -125,6 +207,7 @@ def ingest_month(
     reporting_month: str,
     settings: Settings | None = None,
     force_reprocess: bool = False,
+    consolidate: bool = True,
 ) -> IngestionRunRecord:
     """Ingest, validate, and store a single reporting month (`YYYY-MM`).
 
@@ -192,10 +275,11 @@ def ingest_month(
         existing_comp_nos=existing_comp_nos,
     )
 
-    validated_df.to_parquet(month_val_pq, index=False)
-    rejected_df.to_parquet(month_rej_pq, index=False)
+    _write_parquet_atomic(validated_df, month_val_pq)
+    _write_parquet_atomic(rejected_df, month_rej_pq)
     rejected_df.to_csv(month_rej_csv, index=False)
-    _consolidate_monthly_parquets(cfg)
+    if consolidate:
+        _consolidate_monthly_parquets(cfg)
 
     elapsed = time.perf_counter() - t0
     status = "REPROCESSED" if force_reprocess else "SUCCESS"
@@ -242,12 +326,19 @@ def ingest_all_months(
         )
 
     results: list[IngestionRunRecord] = []
+    changed = False
     for month_key in sorted(available):
-        results.append(
-            ingest_month(
-                reporting_month=month_key,
-                settings=cfg,
-                force_reprocess=force_reprocess,
-            )
+        rec = ingest_month(
+            reporting_month=month_key,
+            settings=cfg,
+            force_reprocess=force_reprocess,
+            consolidate=False,
         )
+        results.append(rec)
+        if rec.status in {"SUCCESS", "REPROCESSED"}:
+            changed = True
+
+    consolidated_val = cfg.data_processed_dir / "validated_complaints.parquet"
+    if changed or not consolidated_val.is_file():
+        _consolidate_monthly_parquets(cfg)
     return results

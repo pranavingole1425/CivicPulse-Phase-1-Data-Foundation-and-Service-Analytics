@@ -47,8 +47,9 @@ data/warehouse/*
 *.xlsx
 *.xls
 
-# Allow PII-free contract targets & anonymized/processed analytical Parquets
+# Allow targets CSV, synthetic raw complaint CSVs, and PII-free processed Parquets
 !data/raw/KJSL_complaints_targets.csv
+!data/raw/KJSL_complaints_*.csv
 !data/processed/validated_complaints.parquet
 !data/processed/fact_complaints.parquet
 !data/processed/fact_incidents.parquet

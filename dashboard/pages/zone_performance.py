@@ -1,0 +1,151 @@
+"""Page 2: Zone Performance & Leakage Target Analysis."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import plotly.express as px
+import streamlit as st
+from src.analytics.sla_metrics import (
+    get_leakage_monthly_zone_trend,
+    get_leakage_zone_ranking,
+    get_sla_by_zone,
+)
+
+from dashboard.components import (
+    BLUE_PALETTE,
+    DashboardFilters,
+    apply_blue_theme,
+    render_info_banner,
+    render_kpi_cards,
+)
+
+
+def render(db_path: Path, filters: DashboardFilters) -> None:
+    """Render all-zone ranking, worst-performing zones, and 12-month leakage trend."""
+    st.subheader("Zone Performance & Leakage Target Analysis")
+    q = filters.as_query_kwargs()
+
+    zone_df = get_sla_by_zone(
+        use_zone_group=filters.use_zone_group,
+        db_path=db_path,
+        **q,
+    )
+    if zone_df.empty:
+        st.info("No zone records match the selected filters.")
+        return
+
+    worst_zone = zone_df.iloc[0]
+    best_zone = zone_df.sort_values("sla_compliance_pct", ascending=False).iloc[0]
+    total_late_leak = int(zone_df["late_leakage_repairs"].sum())
+    total_leak = int(zone_df["total_leakage"].sum())
+
+    render_kpi_cards(
+        [
+            {
+                "label": "Zones Evaluated",
+                "value": f"{len(zone_df)}",
+                "sub": "Includes UNALLOCATED (Rule 5)",
+            },
+            {
+                "label": "Worst Overall SLA Zone",
+                "value": str(worst_zone["zone"]),
+                "sub": f"{float(worst_zone['sla_compliance_pct']):.1f}% SLA",
+                "tone": "alert",
+            },
+            {
+                "label": "Best Overall SLA Zone",
+                "value": str(best_zone["zone"]),
+                "sub": f"{float(best_zone['sla_compliance_pct']):.1f}% SLA",
+            },
+            {
+                "label": "Total Leakage Complaints",
+                "value": f"{total_leak:,}",
+                "sub": f"{total_late_leak:,} late repairs",
+                "tone": "warn" if total_late_leak > 0 else "",
+            },
+        ]
+    )
+
+    col1, col2 = st.columns(2)
+    with col1:
+        fig_sla = px.bar(
+            zone_df.sort_values("sla_compliance_pct", ascending=True),
+            x="sla_compliance_pct",
+            y="zone",
+            orientation="h",
+            text="sla_compliance_pct",
+            color="late_leakage_repairs",
+            color_continuous_scale=["#3898EC", "#0B4F8A", "#B91C1C"],
+        )
+        fig_sla.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+        apply_blue_theme(
+            fig_sla, "Overall SLA Compliance (%) by Zone", height=440, show_legend=False
+        )
+        st.plotly_chart(fig_sla, width="stretch")
+
+    with col2:
+        fig_leak = px.bar(
+            zone_df.sort_values("late_leakage_repairs", ascending=True),
+            x="late_leakage_repairs",
+            y="zone",
+            orientation="h",
+            text="late_leakage_repairs",
+            color="leakage_sla_pct",
+            color_continuous_scale=["#B91C1C", "#3898EC", "#0B4F8A"],
+        )
+        fig_leak.update_traces(texttemplate="%{text:,}", textposition="outside")
+        apply_blue_theme(fig_leak, "Late Leakage Repairs by Zone (24h Working SLA)", height=440)
+        st.plotly_chart(fig_leak, width="stretch")
+
+    st.markdown("#### Complete Zone Performance Ranking (Worst SLA First)")
+    st.dataframe(
+        zone_df,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "rank_worst_first": "Rank",
+            "zone": "Zone",
+            "total_complaints": st.column_config.NumberColumn("Total", format="%d"),
+            "resolved_complaints": st.column_config.NumberColumn("Resolved", format="%d"),
+            "pending_complaints": st.column_config.NumberColumn("Pending", format="%d"),
+            "overdue_complaints": st.column_config.NumberColumn("Overdue", format="%d"),
+            "total_leakage": st.column_config.NumberColumn("Total Leakage", format="%d"),
+            "late_leakage_repairs": st.column_config.NumberColumn("Late Leakage", format="%d"),
+            "sla_compliance_pct": st.column_config.NumberColumn("SLA %", format="%.1f%%"),
+            "leakage_sla_pct": st.column_config.NumberColumn("Leakage SLA %", format="%.1f%%"),
+            "median_resolution_hours": st.column_config.NumberColumn("Median (hrs)", format="%.2f"),
+            "p90_resolution_hours": st.column_config.NumberColumn("P90 (hrs)", format="%.2f"),
+        },
+    )
+
+    st.markdown("#### 12-Month Leakage SLA Trend (Worst-Performing Zones)")
+    leak_rank = get_leakage_zone_ranking(use_zone_group=filters.use_zone_group, db_path=db_path)
+    leak_monthly = get_leakage_monthly_zone_trend(
+        use_zone_group=filters.use_zone_group, db_path=db_path
+    )
+    if not leak_rank.empty and not leak_monthly.empty:
+        focus_zones = st.multiselect(
+            "Select Zones to Compare Monthly Leakage SLA Trend",
+            options=leak_rank["zone"].tolist(),
+            default=leak_rank["zone"].head(5).tolist(),
+        )
+        plot_df = (
+            leak_monthly[leak_monthly["zone"].isin(focus_zones)] if focus_zones else leak_monthly
+        )
+        fig_trend = px.line(
+            plot_df,
+            x="reporting_month",
+            y="leakage_sla_pct",
+            color="zone",
+            markers=True,
+            color_discrete_sequence=BLUE_PALETTE,
+        )
+        apply_blue_theme(fig_trend, "Monthly Leakage SLA Compliance (%) by Zone", height=380)
+        st.plotly_chart(fig_trend, width="stretch")
+
+        render_info_banner(
+            "Analytical Limitation: Raw complaint registers do not record pipe age, water pressure, "
+            "crew staffing, or repair material delays. Zone performance reflects observed complaint "
+            "and timestamp patterns only."
+        )

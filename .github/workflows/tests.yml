@@ -33,11 +33,15 @@ jobs:
 
       - name: Run Ruff lint check
         run: |
-          ruff check src tests scripts dashboard
+          ruff check run_pipeline.py src tests scripts dashboard
 
       - name: Run DuckDB database health check
         run: |
           python scripts/check_database.py --db-path /tmp/ci_civicpulse.duckdb
+
+      - name: Run one-command pipeline
+        run: |
+          python run_pipeline.py --db-path /tmp/ci_pipeline.duckdb
 
       - name: Run Pytest suite
         run: |

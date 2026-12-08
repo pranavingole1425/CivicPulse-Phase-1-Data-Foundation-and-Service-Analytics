@@ -20,8 +20,8 @@ htmlcov/
 
 # Environment variables and secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.pem
 *.key
 
@@ -46,6 +46,12 @@ data/warehouse/*
 *.parquet
 *.xlsx
 *.xls
+
+# Allow PII-free contract targets & anonymized/processed analytical Parquets
+!data/raw/KJSL_complaints_targets.csv
+!data/processed/validated_complaints.parquet
+!data/processed/fact_complaints.parquet
+!data/processed/fact_incidents.parquet
 
 # Logs (may contain sensitive operational or diagnostic details)
 logs/*

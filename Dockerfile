@@ -1,5 +1,6 @@
-# CivicPulse Base Application Container (Week 1 Setup)
-# Note: Full pipeline and dashboard features are planned for upcoming milestones.
+# CivicPulse Application Container (Python 3.11+ / 3.12 Slim)
+# Default entrypoint executes the one-command pipeline (`python run_pipeline.py`).
+# Override CMD (or use docker-compose.yml) to launch the Streamlit dashboard.
 
 FROM python:3.12-slim
 
@@ -17,8 +18,8 @@ COPY requirements.txt ./
 RUN python -m pip install --upgrade pip \
     && pip install -r requirements.txt
 
-# Copy repository modules and configuration structure
-COPY pyproject.toml .env.example ./
+# Copy repository modules, pipeline entrypoint, and configuration structure
+COPY pyproject.toml .env.example .python-version run_pipeline.py ./
 COPY src ./src
 COPY sql ./sql
 COPY dashboard ./dashboard
@@ -32,5 +33,5 @@ RUN mkdir -p /app/data/raw /app/data/staging /app/data/validated /app/data/rejec
 
 EXPOSE 8501
 
-# Default command runs the placeholder Streamlit app; override in compose/CLI for batch scripts
-CMD ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+# Default command runs the one-command pipeline entrypoint
+CMD ["python", "run_pipeline.py"]

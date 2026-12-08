@@ -12,7 +12,8 @@ pyarrow==26.0.1
 # Data Processing & Numerical Computing
 pandas==3.1.2
 polars==2.2.0
-numpy==2.5.5
+numpy==2.4.6; python_version < "3.12"
+numpy==2.5.5; python_version >= "3.12"
 
 # Schema & Row-Level Data Validation
 pandera==0.36.0
@@ -24,6 +25,10 @@ pydantic==2.14.4
 # Dashboard & Interactive Visualization
 streamlit==1.68.0
 plotly==7.2.0
+
+# Report Exports (Excel & PDF)
+openpyxl==3.1.5
+fpdf2==2.9.0
 
 # Testing & Code Quality
 pytest==9.2.0

@@ -18,6 +18,8 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
 
 _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 _VALID_ENVS = {"development", "testing", "staging", "production"}
+_VALID_SLA_CLOCK_STOPS = {"close_dt", "resolved_dt", "resolved_dt_if_valid_else_close_dt"}
+_VALID_INCIDENT_RES_RULES = {"last_resolved", "first_resolved"}
 
 
 def _resolve_path(raw_path: str | Path, base_dir: Path = PROJECT_ROOT) -> Path:
@@ -26,8 +28,16 @@ def _resolve_path(raw_path: str | Path, base_dir: Path = PROJECT_ROOT) -> Path:
     return path if path.is_absolute() else (base_dir / path).resolve()
 
 
+def _parse_bool(raw: str, default: bool) -> bool:
+    """Parse common boolean string flags from environment variables."""
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return default
+    return cleaned in {"1", "true", "yes", "on"}
+
+
 class Settings(BaseModel):
-    """Validated application configuration loaded from environment variables."""
+    """Validated application and business-rule configuration loaded from environment."""
 
     project_root: Path = Field(default=PROJECT_ROOT)
     app_name: str = Field(default="CivicPulse")
@@ -44,12 +54,29 @@ class Settings(BaseModel):
     data_processed_dir: Path = Field(default=PROJECT_ROOT / "data" / "processed")
     parquet_dir: Path = Field(default=PROJECT_ROOT / "data" / "processed")
 
+    targets_file: Path = Field(
+        default=PROJECT_ROOT / "data" / "raw" / "KJSL_complaints_targets.csv"
+    )
+    holidays_file: Path | None = Field(default=None)
+
     log_dir: Path = Field(default=PROJECT_ROOT / "logs")
     app_log_file: Path = Field(default=PROJECT_ROOT / "logs" / "civicpulse_app.log")
     ingestion_log_dir: Path = Field(default=PROJECT_ROOT / "logs" / "ingestion")
 
     reports_dir: Path = Field(default=PROJECT_ROOT / "reports")
+    snapshots_dir: Path = Field(default=PROJECT_ROOT / "reports" / "regulatory" / "snapshots")
     streamlit_server_port: int = Field(default=8501, ge=1, le=65535)
+
+    # Configurable business rules isolating BRD Open Points (Section 15)
+    sla_clock_stop: str = Field(default="close_dt")
+    incident_window_hours: float = Field(default=6.0, gt=0.0)
+    incident_resolution_rule: str = Field(default="last_resolved")
+    include_tanker_requests: bool = Field(default=False)
+    normalize_september_utc_offset: bool = Field(default=True)
+    rollup_zone7_subzones: bool = Field(default=False)
+    working_hours_start: str = Field(default="10:00")
+    working_hours_end: str = Field(default="17:30")
+    as_of_timestamp: str | None = Field(default="2026-11-01 00:00:00")
 
     @field_validator("app_env")
     @classmethod
@@ -69,6 +96,27 @@ class Settings(BaseModel):
             )
         return normalized
 
+    @field_validator("sla_clock_stop")
+    @classmethod
+    def _validate_sla_clock_stop(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in _VALID_SLA_CLOCK_STOPS:
+            raise ValueError(
+                f"SLA_CLOCK_STOP must be one of {sorted(_VALID_SLA_CLOCK_STOPS)}, got '{value}'."
+            )
+        return normalized
+
+    @field_validator("incident_resolution_rule")
+    @classmethod
+    def _validate_incident_resolution_rule(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in _VALID_INCIDENT_RES_RULES:
+            raise ValueError(
+                f"INCIDENT_RESOLUTION_RULE must be one of {sorted(_VALID_INCIDENT_RES_RULES)}, "
+                f"got '{value}'."
+            )
+        return normalized
+
     def ensure_directories(self) -> None:
         """Ensure runtime data, warehouse, log, and report directories exist."""
         directories = (
@@ -83,6 +131,10 @@ class Settings(BaseModel):
             self.app_log_file.parent,
             self.ingestion_log_dir,
             self.reports_dir,
+            self.reports_dir / "management",
+            self.reports_dir / "regulatory",
+            self.reports_dir / "data_quality",
+            self.snapshots_dir,
         )
         for directory in directories:
             directory.mkdir(parents=True, exist_ok=True)
@@ -98,16 +150,20 @@ def load_settings(env_file: Path | str | None = None) -> Settings:
         raw_value = os.getenv(key, default_rel).strip()
         return _resolve_path(raw_value or default_rel)
 
-    app_debug_raw = os.getenv("APP_DEBUG", "false").strip().lower()
-    app_debug = app_debug_raw in {"1", "true", "yes", "on"}
+    holidays_raw = os.getenv("HOLIDAYS_FILE", "").strip()
+    holidays_path = _resolve_path(holidays_raw) if holidays_raw else None
+
+    as_of_raw = os.getenv("AS_OF_TIMESTAMP", "2026-11-01 00:00:00").strip()
+    as_of_val = as_of_raw if as_of_raw else None
 
     port_raw = os.getenv("STREAMLIT_SERVER_PORT", "8501").strip()
+    window_raw = os.getenv("INCIDENT_WINDOW_HOURS", "6.0").strip()
 
     return Settings(
         project_root=PROJECT_ROOT,
         app_name=os.getenv("APP_NAME", "CivicPulse").strip() or "CivicPulse",
         app_env=os.getenv("APP_ENV", "development"),
-        app_debug=app_debug,
+        app_debug=_parse_bool(os.getenv("APP_DEBUG", "false"), False),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         duckdb_path=_env_path("DUCKDB_PATH", "data/warehouse/civicpulse.duckdb"),
         data_raw_dir=_env_path("DATA_RAW_DIR", "data/raw"),
@@ -116,11 +172,25 @@ def load_settings(env_file: Path | str | None = None) -> Settings:
         data_rejected_dir=_env_path("DATA_REJECTED_DIR", "data/rejected"),
         data_processed_dir=_env_path("DATA_PROCESSED_DIR", "data/processed"),
         parquet_dir=_env_path("PARQUET_DIR", "data/processed"),
+        targets_file=_env_path("TARGETS_FILE", "data/raw/KJSL_complaints_targets.csv"),
+        holidays_file=holidays_path,
         log_dir=_env_path("LOG_DIR", "logs"),
         app_log_file=_env_path("APP_LOG_FILE", "logs/civicpulse_app.log"),
         ingestion_log_dir=_env_path("INGESTION_LOG_DIR", "logs/ingestion"),
         reports_dir=_env_path("REPORTS_DIR", "reports"),
+        snapshots_dir=_env_path("SNAPSHOTS_DIR", "reports/regulatory/snapshots"),
         streamlit_server_port=int(port_raw),
+        sla_clock_stop=os.getenv("SLA_CLOCK_STOP", "close_dt"),
+        incident_window_hours=float(window_raw),
+        incident_resolution_rule=os.getenv("INCIDENT_RESOLUTION_RULE", "last_resolved"),
+        include_tanker_requests=_parse_bool(os.getenv("INCLUDE_TANKER_REQUESTS", "false"), False),
+        normalize_september_utc_offset=_parse_bool(
+            os.getenv("NORMALIZE_SEPTEMBER_UTC_OFFSET", "true"), True
+        ),
+        rollup_zone7_subzones=_parse_bool(os.getenv("ROLLUP_ZONE7_SUBZONES", "false"), False),
+        working_hours_start=os.getenv("WORKING_HOURS_START", "10:00").strip() or "10:00",
+        working_hours_end=os.getenv("WORKING_HOURS_END", "17:30").strip() or "17:30",
+        as_of_timestamp=as_of_val,
     )
 
 

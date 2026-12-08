@@ -1,197 +1,170 @@
 # CivicPulse – Phase 1: Data Foundation and Service Analytics
 
-**Client:** Kshipra Jal Seva Limited (KJSL), Ujjain  
+**Client:** Kshipra Jal Seva Limited (KJSL), Ujjain, Madhya Pradesh  
 **Engineering Partner:** LogicVeda Technologies  
-**Current Milestone:** Week 1 – Repository and Environment Setup
+**Release:** Phase 1 – `v1.0.0`
 
 ---
 
 ## 1. Project Overview
 
-CivicPulse is a Python and DuckDB-based data foundation and service analytics platform designed for water and sewer utility operations at Kshipra Jal Seva Limited (KJSL), Ujjain.
+CivicPulse is a Python `3.11+` and DuckDB-based service analytics platform built for water and sewer utility operations at Kshipra Jal Seva Limited (KJSL), Ujjain. It ingests monthly complaint register CSVs, validates and quarantines invalid/excluded rows without PII, clusters 6-hour multi-complaint incidents, computes working-hours and 24x7 SLA metrics from `KJSL_complaints_targets.csv`, generates immutable monthly regulatory returns, weekly complaint status reports, and a management findings report, and serves an interactive 8-page Streamlit dashboard (plus a Mobile Zone Engineer View).
 
-> **Current Status (Week 1):** Only the repository structure, Python environment, configuration loader, logging utility, DuckDB connection layer, baseline tests, Docker base setup, CI workflow, and team documentation are implemented. All domain pipelines, schemas, KPIs, and dashboard visualizations are **planned** for subsequent milestones.
+### Core Business Question
+> *"Which zones miss the leak repair target most often, and is it getting better or worse over the twelve months?"*
 
 ---
 
-## 2. Project Objectives & Roadmap
+## 2. Features & Architecture
 
-| Component | Target Milestone | Current Status |
+| Layer | Modules / Files | Responsibility |
 | :--- | :--- | :--- |
-| Repository structure, venv, config, logging, DuckDB health check, CI | Week 1 | **Implemented** |
-| Monthly complaint CSV ingestion, duplicate prevention & run logs | Upcoming (Member 1) | Planned |
-| Row-level validation (Pandera) & rejection reason codes | Upcoming (Member 2) | Planned |
-| DuckDB + Parquet warehouse (dimensions, facts, daily tables) | Upcoming (Members 1 & 3) | Planned |
-| Centralized KPI & SLA calculations (complaint & incident level) | Upcoming (Member 3) | Planned |
-| Interactive Streamlit dashboard & Plotly visualizations | Upcoming (Member 4) | Planned (placeholder `dashboard/app.py` only) |
-| Management findings & regulatory data quality reports | Upcoming (Members 2 & 4) | Planned |
+| **Ingestion & Audit** | `src/ingestion/load_data.py`, `src/ingestion/run_logger.py` | Out-of-order monthly CSV loading, SHA-256 idempotency, reconciliation (`rows_read == rows_loaded + rows_rejected`), `ingestion_log` & `data_quality_log` |
+| **Validation & Security** | `src/validation/schemas.py`, `src/validation/validate_data.py` | Pandera schema checks, PII stripping (`CONSUMER`, `MOBILE` dropped), `TEST` twin rejection before deduplication, `BILLING`/`TANKER REQUEST` exclusion, Sept UTC+05:30 normalization |
+| **Transformation & SLA** | `src/transformation/transform.py` | Dynamic target loading (`KJSL_complaints_targets.csv`), Mon–Sat 10:00–17:30 working-hours & 24x7 clocks, configurable Open Point rules |
+| **Warehouse (DuckDB + Parquet)** | `src/database/connection.py`, `src/database/create_tables.py`, `sql/*.sql` | PII-free star schema (`fact_complaints`, `fact_incidents`, `dim_category`, `dim_zone`, `dim_calendar`, `daily_service_metrics`) |
+| **Central Analytics** | `src/analytics/*.py` | Single-definition SQL KPIs for complaints, SLAs, 6-hour incidents, open backlog/ageing, and data quality |
+| **Reporting** | `src/reporting/monthly_return.py`, `weekly_report.py`, `findings_report.py` | Immutable monthly regulatory snapshots (CSV/XLSX/PDF), weekly zone status reports with burst-main remarks, and Management Findings Report (6 charts) |
+| **Streamlit Dashboard** | `dashboard/app.py`, `dashboard/pages/*.py`, `dashboard/components/*.py` | 8 interactive blue/white enterprise pages + Mobile Zone Engineer Overdue View |
 
 ---
 
-## 3. Technology Stack
+## 3. Prerequisites
 
-- **Language:** Python `>=3.11, <3.13` (verified on Python `3.12.10`)
-- **Analytical Database & Storage:** DuckDB, Apache Parquet (`pyarrow`)
-- **Data Processing & Validation:** Pandas, Polars, NumPy, Pandera
-- **Configuration & Logging:** `python-dotenv`, Pydantic, Python `logging` (with PII redaction filter)
-- **Visualization & UI:** Streamlit, Plotly
-- **Quality, Testing & Packaging:** Pytest, Ruff, Docker, Docker Compose, GitHub Actions
+- **Python:** `3.11` or `3.12` (`>=3.11,<3.13`, matching `.python-version` and `pyproject.toml`)
+- **Git:** For cloning and branch-based collaboration
+- **Docker & Docker Compose (optional):** Required for containerized pipeline and dashboard execution
 
 ---
 
-## 4. Folder Structure
+## 4. Python 3.11+ Setup & Dependency Installation
 
-```text
-CivicPulse/
-├── .github/workflows/      # GitHub Actions CI workflows (tests.yml)
-├── config/                 # Configuration templates / future rule configs
-├── dashboard/              # Streamlit app entrypoint (placeholder), pages/, components/
-├── data/                   # Local data zones (gitignored: raw, staging, validated, rejected, processed, warehouse)
-├── docs/                   # Audit report, Git workflow, team guide, completion report
-├── logs/                   # Application & ingestion run logs (gitignored)
-├── reports/                # Management, regulatory, and data quality outputs (gitignored)
-├── scripts/                # Operational utility scripts (check_database.py, run_pipeline.py)
-├── sql/                    # Planned SQL DDL/analytics scripts (schema, dimensions, facts, daily, analytics)
-├── src/
-│   ├── analytics/          # Planned KPI & SLA analytics modules
-│   ├── database/           # DuckDB connection utility (connection.py)
-│   ├── ingestion/          # Planned CSV ingestion & deduplication
-│   ├── reporting/          # Planned management & regulatory reporting
-│   ├── transformation/     # Planned staging-to-warehouse transforms
-│   ├── utils/              # Centralized config (config.py) & logger (logger.py)
-│   └── validation/         # Planned Pandera/row-level validation
-├── tests/                  # Pytest suites (test_environment.py, test_pipeline_stub.py + domain packages)
-├── .dockerignore
-├── .env.example
-├── .gitignore
-├── Dockerfile
-├── Makefile
-├── docker-compose.yml
-├── pyproject.toml
-├── README.md
-└── requirements.txt
-```
-
----
-
-## 5. Python Setup & Dependency Installation
-
-### Windows (PowerShell / CMD)
-
+### Windows (PowerShell)
 ```powershell
-# 1. Create virtual environment using Python 3.12 (or 3.11)
 python -m venv .venv
-
-# 2. Activate virtual environment
-.\.venv\Scripts\activate
-
-# 3. Upgrade pip
+.\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-
-# 4. Install dependencies
 pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-### Linux / macOS
-
+### Linux / macOS (bash / zsh)
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
+cp .env.example .env
 ```
 
 ---
 
-## 6. Environment Configuration
+## 5. One-Command Pipeline Execution
 
-Copy `.env.example` to `.env` and adjust values for your local environment:
+`run_pipeline.py` executes 6 structured stages (`Configuration & Directories`, `Environment & Dependencies`, `Database Connectivity`, `Ingestion & Validation`, `Transformation & DuckDB Warehouse`, `Regulatory, Weekly & Findings Reports`) with rotating PII-redacting logging to `logs/civicpulse_app.log`:
+
+### Windows (PowerShell)
+```powershell
+.\.venv\Scripts\python.exe run_pipeline.py --all
+# Optional flags:
+.\.venv\Scripts\python.exe run_pipeline.py --month 2025-11
+.\.venv\Scripts\python.exe run_pipeline.exe --force-reprocess --all
+.\.venv\Scripts\python.exe run_pipeline.py --db-path data/warehouse/civicpulse.duckdb
+```
+
+### Linux / macOS
+```bash
+.venv/bin/python run_pipeline.py --all
+# Optional flags:
+.venv/bin/python run_pipeline.py --month 2025-11
+.venv/bin/python run_pipeline.py --force-reprocess --all
+```
+
+### Task Runners (`run.cmd` / `Makefile`)
+```powershell
+.\run.cmd pipeline     # Run end-to-end pipeline
+.\run.cmd check-db     # Verify DuckDB connectivity
+.\run.cmd test         # Run Pytest suite
+.\run.cmd lint         # Run Ruff linter
+```
+
+---
+
+## 6. Running the Streamlit Dashboard
 
 ```powershell
-Copy-Item .env.example .env
+# Windows (PowerShell)
+.\.venv\Scripts\python.exe -m streamlit run dashboard/app.py
 ```
-
-All paths and runtime settings are loaded via `src/utils/config.py`. Never commit `.env` or real consumer data to Git.
-
----
-
-## 7. Running the Pipeline Stub (`make run`) & Health Checks
-
-### One-Command Execution via GNU Make
-
-Where GNU `make` is installed (Linux, macOS, WSL, or Windows with Make):
 
 ```bash
-make run
+# Linux / macOS
+.venv/bin/python -m streamlit run dashboard/app.py
 ```
 
-This executes `scripts/run_pipeline.py` using `.venv` (if present) and prints:
+Open `http://localhost:8501` in your browser. Append `?mobile=1&zone=ZONE+4` to open the mobile-first zone overdue view directly.
 
-```text
-CivicPulse pipeline environment is ready.
-```
+---
 
-Additional `Makefile` targets: `make check-db`, `make test`, `make lint`, `make format`, `make docker-build`, `make docker-run`.
+## 7. Data Security & Privacy
 
-### Windows Setup (When `make` Is Not Installed)
-
-To install GNU Make on Windows:
-- **Winget:** `winget install GnuWin32.Make` (then add `C:\Program Files (x86)\GnuWin32\bin` to `PATH`)
-- **Chocolatey:** `choco install make`
-- **Direct Python fallback (no `make` required):**
-
-```powershell
-.\.venv\Scripts\python.exe scripts\run_pipeline.py
-```
-
-### Database Health Check
-
-Verify DuckDB connectivity and execute a basic SQL query:
-
-```powershell
-python scripts/check_database.py
-```
-
-Expected output starts with `[OK] DuckDB connected successfully`.
+- Raw register CSVs contain `CONSUMER` and `MOBILE` fields. Validation immediately strips all personal information before writing `validated_*.parquet`, `rejected_*.parquet`, `fact_complaints`, `fact_incidents`, reports, or logs.
+- Logging uses a PII-redacting filter (`src/utils/logger.py`) for phone numbers and email addresses.
+- `.env`, `.duckdb`, `logs/`, and `reports/` generated outputs are excluded in `.gitignore`.
 
 ---
 
 ## 8. Running Tests & Code Quality Checks
 
 ```powershell
-# Run all Pytest checks (or: make test)
-pytest -v
+# Windows (PowerShell)
+.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m ruff check run_pipeline.py src tests scripts dashboard
+```
 
-# Run Ruff linter and formatting verification (or: make lint / make format)
-ruff check src tests scripts dashboard
-ruff format --check src tests scripts dashboard
+```bash
+# Linux / macOS
+.venv/bin/python -m pytest -v
+.venv/bin/python -m ruff check run_pipeline.py src tests scripts dashboard
 ```
 
 ---
 
-## 9. Docker Base Setup
+## 9. Docker Build & Deployment
 
-`Dockerfile` (based on `python:3.12-slim`) and `docker-compose.yml` provide the base container environment with persistent volume mounts for `data/`, `logs/`, `reports/`, and `config/`.
+```bash
+# Build pipeline image and run end-to-end pipeline
+docker build -t civicpulse-pipeline .
+docker run --rm -v "$(pwd)/data:/app/data" -v "$(pwd)/logs:/app/logs" -v "$(pwd)/reports:/app/reports" civicpulse-pipeline
 
-```powershell
-# Build the Docker image (or: make docker-build)
-docker build -t civicpulse:week1 .
-
-# Run the Week 1 pipeline stub inside a container (or: make docker-run)
-docker run --rm civicpulse:week1 python scripts/run_pipeline.py
-
-# Or build and start via Docker Compose
+# Launch Streamlit dashboard via Docker Compose on port 8501
 docker compose build
 docker compose up -d
 ```
 
-> **Note:** Docker Desktop is not installed on the current setup host, so container build and execution remain unverified locally and must be tested in an environment with Docker available.
+On Windows PowerShell, use `${PWD}\data:/app/data`, `${PWD}\logs:/app/logs`, and `${PWD}\reports:/app/reports` for volume mounts.
 
 ---
 
-## 10. Git Collaboration
+## 10. Repository Structure
 
-See [docs/git_workflow.md](docs/git_workflow.md) and [docs/team_development_guide.md](docs/team_development_guide.md) for:
-- Branch strategy (`main`, `develop`, `feature/ingestion`, `feature/validation`, `feature/analytics`, `feature/dashboard`).
-- Folder ownership across the four team members.
-- Pull request, conflict resolution, and PII protection rules.
+```text
+CivicPulse/
+├── .github/workflows/      # GitHub Actions CI workflow (tests.yml)
+├── dashboard/              # Streamlit app (app.py), 8 pages + Mobile View, reusable components
+├── data/                   # Data zones (raw, staging, validated, rejected, processed, warehouse)
+├── docs/                   # Design doc, data dictionary, decision log, user guide, release notes
+├── logs/                   # Rotating application & ingestion run logs
+├── reports/                # Management findings, weekly bundles, regulatory snapshots
+├── scripts/                # Operational scripts (check_database.py, run_pipeline.py)
+├── sql/                    # Documented DuckDB DDL/ELT scripts (schema, facts, dimensions, daily)
+├── src/                    # Core ingestion, validation, transformation, analytics, reporting, utils
+├── tests/                  # Automated Pytest suites (ingestion, validation, duplicates, SLA, incidents, reports, dashboard)
+├── Dockerfile              # Python 3.12-slim container image
+├── docker-compose.yml      # Streamlit dashboard service definition
+├── pyproject.toml          # Project metadata, Pytest & Ruff configuration
+├── requirements.txt        # Pinned dependencies
+└── run_pipeline.py         # Main 6-stage one-command pipeline entrypoint
+```
+
+See [docs/decision_log.md](docs/decision_log.md), [docs/design_document.md](docs/design_document.md), [docs/data_dictionary.md](docs/data_dictionary.md), and [docs/user_guide.md](docs/user_guide.md) for detailed specifications.

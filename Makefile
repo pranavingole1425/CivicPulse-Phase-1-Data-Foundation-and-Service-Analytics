@@ -1,9 +1,10 @@
-# CivicPulse – Week 1 Task Runner
-# Cross-platform GNU Make configuration for running the pipeline stub,
-# database health check, tests, linter, and Docker commands.
+# CivicPulse – Cross-Platform Task Runner
+# GNU Make configuration for running the one-command pipeline, database health check,
+# tests, linter, formatter, and Docker commands.
 #
 # Windows fallback (when GNU Make is not installed):
-#   .\.venv\Scripts\python.exe scripts\run_pipeline.py
+#   .\.venv\Scripts\python.exe run_pipeline.py
+#   or use the PowerShell task runner: .\run.ps1 pipeline
 
 ifeq ($(OS),Windows_NT)
     ifneq ($(wildcard .venv/Scripts/python.exe),)
@@ -19,17 +20,21 @@ else
     endif
 endif
 
-.PHONY: help run check-db test lint format docker-build docker-run
+.PHONY: help pipeline run check-db test lint format docker-build docker-run
 
 help:
 	@echo "CivicPulse Makefile targets:"
+	@echo "  make pipeline     - Run the full staged pipeline (run_pipeline.py)"
 	@echo "  make run          - Run the Week 1 pipeline stub (scripts/run_pipeline.py)"
 	@echo "  make check-db     - Verify DuckDB connectivity (scripts/check_database.py)"
 	@echo "  make test         - Run Pytest suite"
 	@echo "  make lint         - Run Ruff linter"
 	@echo "  make format       - Check Ruff formatting"
-	@echo "  make docker-build - Build CivicPulse Docker image"
-	@echo "  make docker-run   - Run pipeline stub inside Docker container"
+	@echo "  make docker-build - Build CivicPulse Docker image (project-pipeline)"
+	@echo "  make docker-run   - Run pipeline inside Docker container"
+
+pipeline:
+	"$(PYTHON)" run_pipeline.py
 
 run:
 	"$(PYTHON)" scripts/run_pipeline.py
@@ -41,13 +46,13 @@ test:
 	"$(PYTHON)" -m pytest -v
 
 lint:
-	"$(PYTHON)" -m ruff check src tests scripts dashboard
+	"$(PYTHON)" -m ruff check run_pipeline.py src tests scripts dashboard
 
 format:
-	"$(PYTHON)" -m ruff format --check src tests scripts dashboard
+	"$(PYTHON)" -m ruff format --check run_pipeline.py src tests scripts dashboard
 
 docker-build:
-	docker build -t civicpulse:week1 .
+	docker build -t project-pipeline .
 
 docker-run:
-	docker run --rm civicpulse:week1 python scripts/run_pipeline.py
+	docker run --rm project-pipeline

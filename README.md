@@ -13,6 +13,25 @@ CivicPulse is a Python `3.11+` and DuckDB-based service analytics platform built
 ### Core Business Question
 > *"Which zones miss the leak repair target most often, and is it getting better or worse over the twelve months?"*
 
+### Quick Start (How to Run from GitHub)
+See the full step-by-step guide in [HOW_TO_RUN.md](HOW_TO_RUN.md). From inside the repository folder:
+
+```powershell
+# Windows (PowerShell)
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe run_pipeline.py --all
+.\.venv\Scripts\python.exe -m streamlit run dashboard/app.py
+```
+
+```bash
+# Linux / macOS
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python run_pipeline.py --all
+.venv/bin/python -m streamlit run dashboard/app.py
+```
+
 ---
 
 ## 2. Features & Architecture
@@ -68,7 +87,7 @@ cp .env.example .env
 .\.venv\Scripts\python.exe run_pipeline.py --all
 # Optional flags:
 .\.venv\Scripts\python.exe run_pipeline.py --month 2025-11
-.\.venv\Scripts\python.exe run_pipeline.exe --force-reprocess --all
+.\.venv\Scripts\python.exe run_pipeline.py --force-reprocess --all
 .\.venv\Scripts\python.exe run_pipeline.py --db-path data/warehouse/civicpulse.duckdb
 ```
 

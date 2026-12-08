@@ -71,10 +71,25 @@ def test_run_pipeline_succeeds_with_temp_paths(
 @pytest.mark.unit
 def test_run_pipeline_cli_execution(tmp_path: Path) -> None:
     """Verify `python run_pipeline.py` runs end-to-end as a standalone CLI command."""
+    import os
+
     db_path = tmp_path / "cli_pipeline.duckdb"
+    env = os.environ.copy()
+    env["DATA_STAGING_DIR"] = str(tmp_path / "data" / "staging")
+    env["DATA_VALIDATED_DIR"] = str(tmp_path / "data" / "validated")
+    env["DATA_REJECTED_DIR"] = str(tmp_path / "data" / "rejected")
+    env["DATA_PROCESSED_DIR"] = str(tmp_path / "data" / "processed")
+    env["PARQUET_DIR"] = str(tmp_path / "data" / "processed")
+    env["LOG_DIR"] = str(tmp_path / "logs")
+    env["APP_LOG_FILE"] = str(tmp_path / "logs" / "pipeline.log")
+    env["INGESTION_LOG_DIR"] = str(tmp_path / "logs" / "ingestion")
+    env["REPORTS_DIR"] = str(tmp_path / "reports")
+    env["SNAPSHOTS_DIR"] = str(tmp_path / "reports" / "regulatory" / "snapshots")
+
     result = subprocess.run(
         [sys.executable, str(PROJECT_ROOT / "run_pipeline.py"), "--db-path", str(db_path)],
         cwd=PROJECT_ROOT,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -166,6 +181,78 @@ def test_run_pipeline_require_raw_data_empty_returns_nonzero(
     assert exit_code == 1
     assert "[FAIL] Stage 4: Ingestion & Validation" in captured.out
     assert "Overall Status: FAILED" in captured.out
+
+
+@pytest.mark.unit
+def test_run_pipeline_all_rebuilds_from_processed_parquet_without_raw_csvs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify `--all` rebuilds DuckDB & reports from PII-free Parquet when raw CSVs are absent."""
+    import pandas as pd
+
+    raw_dir = tmp_path / "data" / "raw"
+    processed_dir = tmp_path / "data" / "processed"
+    log_dir = tmp_path / "logs"
+    raw_dir.mkdir(parents=True)
+    processed_dir.mkdir(parents=True)
+
+    targets = raw_dir / "KJSL_complaints_targets.csv"
+    targets.write_text(
+        "COMP_TYPE,TIME_ALLOWED_HRS,CLOCK\nLEAKAGE,24,WORKING\n",
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        [
+            {
+                "comp_no": "KJ_REPO_1",
+                "reporting_month": "2026-04",
+                "reg_month": "2026-04",
+                "source_file": "KJSL_complaints_2026_04.csv",
+                "reg_dt": pd.Timestamp("2026-04-10 10:00:00"),
+                "close_dt": pd.Timestamp("2026-04-10 13:00:00"),
+                "resolved_dt": pd.NaT,
+                "category": "LEAKAGE",
+                "raw_category": "LEAKAGE",
+                "zone_name": "ZONE 4",
+                "zone_group": "ZONE 4",
+                "raw_zone": "ZONE 4",
+                "locality": "Mahakal",
+                "status": "CLOSED",
+                "primary_source": "APP",
+                "all_sources": "APP",
+                "channel_count": 1,
+                "is_tz_adjusted": False,
+                "tz_adjustment_note": "",
+                "has_resolved_before_reg_anomaly": False,
+            }
+        ]
+    ).to_parquet(processed_dir / "validated_complaints.parquet", index=False)
+
+    db_path = tmp_path / "warehouse" / "repo.duckdb"
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.setenv("DUCKDB_PATH", str(db_path))
+    monkeypatch.setenv("DATA_RAW_DIR", str(raw_dir))
+    monkeypatch.setenv("DATA_STAGING_DIR", str(tmp_path / "data" / "staging"))
+    monkeypatch.setenv("DATA_VALIDATED_DIR", str(tmp_path / "data" / "validated"))
+    monkeypatch.setenv("DATA_REJECTED_DIR", str(tmp_path / "data" / "rejected"))
+    monkeypatch.setenv("DATA_PROCESSED_DIR", str(processed_dir))
+    monkeypatch.setenv("PARQUET_DIR", str(processed_dir))
+    monkeypatch.setenv("TARGETS_FILE", str(targets))
+    monkeypatch.setenv("LOG_DIR", str(log_dir))
+    monkeypatch.setenv("APP_LOG_FILE", str(log_dir / "pipeline.log"))
+    monkeypatch.setenv("INGESTION_LOG_DIR", str(log_dir / "ingestion"))
+    monkeypatch.setenv("REPORTS_DIR", str(tmp_path / "reports"))
+    monkeypatch.setenv("SNAPSHOTS_DIR", str(tmp_path / "reports" / "regulatory" / "snapshots"))
+
+    exit_code = pipeline_mod.main(["--all"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert "using PII-free validated_complaints.parquet" in captured.out
+    assert "Overall Status: SUCCESS" in captured.out
+    assert db_path.is_file()
 
 
 @pytest.mark.env

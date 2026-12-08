@@ -228,9 +228,15 @@ def _stage_ingestion_and_validation(
     """Stage 4: Ingest and validate raw monthly CSV(s) into Parquet."""
     discovered = discover_monthly_files(settings.data_raw_dir)
     if not discovered:
-        if require_raw_data or month is not None or run_all:
+        has_validated = (settings.data_processed_dir / "validated_complaints.parquet").is_file()
+        if require_raw_data or month is not None or (run_all and not has_validated):
             raise PipelineStageError(
                 f"No raw KJSL_complaints_YYYY_MM.csv files found in '{settings.data_raw_dir}'."
+            )
+        if has_validated:
+            return (
+                False,
+                "0 raw CSVs in data/raw; using PII-free validated_complaints.parquet",
             )
         return False, "0 raw monthly files in data/raw (readiness mode; skipped data load)"
 
@@ -279,7 +285,14 @@ def _stage_reporting(settings: Settings, has_data: bool, skip_reports: bool) -> 
 
     newly_filed = file_all_available_snapshots(settings=settings)
     months = sorted(discover_monthly_files(settings.data_raw_dir).keys())
-    latest_month = months[-1] if months else "2026-10"
+    if months:
+        latest_month = months[-1]
+    else:
+        from src.database.connection import duckdb_connection
+
+        with duckdb_connection(db_path=settings.duckdb_path, read_only=True) as conn:
+            m_row = conn.execute("SELECT MAX(reporting_month) FROM fact_complaints").fetchone()
+        latest_month = str(m_row[0]) if (m_row and m_row[0]) else "2026-10"
     export_monthly_return_bundle(latest_month, settings=settings)
 
     # Latest 7-day window in dataset (2026-10-25..2026-10-31 when 2026-10 is present)

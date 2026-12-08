@@ -256,7 +256,7 @@ def generate_management_findings_report(
     pct_delta = round(h2_pct - h1_pct, 1)
 
     worst1 = zone_rank_df.iloc[0]
-    worst2 = zone_rank_df.iloc[1]
+    worst2 = zone_rank_df.iloc[1] if len(zone_rank_df) > 1 else worst1
     best_zone = zone_rank_df.sort_values("leakage_sla_pct", ascending=False).iloc[0]
 
     z7_sub = zone_raw_df[zone_raw_df["zone"].isin(["ZONE 7", "ZONE 7A", "ZONE 7B"])]

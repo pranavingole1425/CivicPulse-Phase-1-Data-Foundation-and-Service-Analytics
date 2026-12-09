@@ -23,9 +23,11 @@ def build_complaint_where_clause(
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
     table_alias: str = "",
+    use_zone_group: bool = False,
 ) -> tuple[str, list[Any]]:
     """Build a parameterized SQL WHERE clause for `fact_complaints`."""
     prefix = f"{table_alias}." if table_alias else ""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
     clauses: list[str] = ["1 = 1"]
     params: list[Any] = []
 
@@ -41,7 +43,7 @@ def build_complaint_where_clause(
         params.extend(categories)
     if zones:
         placeholders = ", ".join(["?"] * len(zones))
-        clauses.append(f"{prefix}zone_name IN ({placeholders})")
+        clauses.append(f"{prefix}{zone_col} IN ({placeholders})")
         params.extend(zones)
     if reporting_months:
         placeholders = ", ".join(["?"] * len(reporting_months))
@@ -51,8 +53,12 @@ def build_complaint_where_clause(
     return " AND ".join(clauses), params
 
 
-def get_filter_options(db_path: Path | None = None) -> dict[str, Any]:
+def get_filter_options(
+    db_path: Path | None = None,
+    use_zone_group: bool = False,
+) -> dict[str, Any]:
     """Return available date bounds, categories, zones, and months from DuckDB."""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
         bounds = conn.execute("SELECT MIN(reg_date), MAX(reg_date) FROM fact_complaints").fetchone()
@@ -65,10 +71,10 @@ def get_filter_options(db_path: Path | None = None) -> dict[str, Any]:
         zones = [
             r[0]
             for r in conn.execute(
-                """
-                SELECT DISTINCT zone_name
+                f"""
+                SELECT DISTINCT {zone_col}
                 FROM fact_complaints
-                ORDER BY CASE WHEN zone_name = 'UNALLOCATED' THEN 999 ELSE 0 END, zone_name
+                ORDER BY CASE WHEN {zone_col} = 'UNALLOCATED' THEN 999 ELSE 0 END, {zone_col}
                 """
             ).fetchall()
         ]
@@ -95,10 +101,16 @@ def get_complaint_kpis(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> dict[str, int]:
     """Compute central complaint count KPIs (A–D: Total, Registered, Resolved, Open)."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -134,10 +146,16 @@ def get_monthly_complaint_trend(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> pd.DataFrame:
     """Return monthly registered, resolved, pending, and overdue counts."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -165,10 +183,16 @@ def get_category_distribution(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> pd.DataFrame:
     """Return complaint volume, resolved, pending, and share (%) by category."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -196,10 +220,16 @@ def get_source_distribution(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> pd.DataFrame:
     """Return complaint volume by intake channel (`primary_source`)."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -227,10 +257,16 @@ def get_status_distribution(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> pd.DataFrame:
     """Return complaint counts by normalized register status (`OPEN`, `IN PROGRESS`, etc.)."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -244,6 +280,86 @@ def get_status_distribution(
             WHERE {where_sql}
             GROUP BY status
             ORDER BY total_complaints DESC, status
+            """,
+            params,
+        ).df()
+
+
+def get_top_localities(
+    limit: int = 15,
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> pd.DataFrame:
+    """Return top localities by complaint volume and pending/SLA metrics (zero PII)."""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = build_complaint_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                locality,
+                {zone_col} AS zone,
+                COUNT(*) AS total_complaints,
+                COUNT(*) FILTER (WHERE is_resolved) AS resolved_complaints,
+                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending_complaints,
+                COUNT(*) FILTER (WHERE is_overdue) AS overdue_complaints,
+                ROUND(
+                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
+                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
+                    1
+                ) AS sla_compliance_pct
+            FROM fact_complaints
+            WHERE {where_sql}
+            GROUP BY locality, {zone_col}
+            ORDER BY total_complaints DESC, overdue_complaints DESC, locality
+            LIMIT ?
+            """,
+            [*params, limit],
+        ).df()
+
+
+def get_hourly_registration_pattern(
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> pd.DataFrame:
+    """Return complaint counts by hour of day (0-23 IST) from `reg_dt`."""
+    where_sql, params = build_complaint_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                EXTRACT(HOUR FROM reg_dt)::INTEGER AS reg_hour,
+                COUNT(*) AS total_complaints
+            FROM fact_complaints
+            WHERE {where_sql}
+            GROUP BY reg_hour
+            ORDER BY reg_hour
             """,
             params,
         ).df()

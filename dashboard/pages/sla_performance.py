@@ -16,11 +16,13 @@ from src.analytics.sla_metrics import (
 )
 
 from dashboard.components import (
+    ACCENT_BLUE,
     BLUE_PALETTE,
     PRIMARY_BLUE,
     PRIMARY_NAVY,
     DashboardFilters,
     apply_blue_theme,
+    render_active_filter_bar,
     render_info_banner,
     render_kpi_cards,
 )
@@ -29,6 +31,7 @@ from dashboard.components import (
 def render(db_path: Path, filters: DashboardFilters) -> None:
     """Render SLA compliance by category/zone, late complaints, and resolution distributions."""
     st.subheader("SLA Performance")
+    render_active_filter_bar(filters)
     q = filters.as_query_kwargs()
 
     sla_kpis = get_sla_kpis(db_path=db_path, **q)
@@ -72,7 +75,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         return
 
     cat_df = get_sla_by_category(db_path=db_path, **q)
-    zone_df = get_sla_by_zone(use_zone_group=filters.use_zone_group, db_path=db_path, **q)
+    zone_df = get_sla_by_zone(db_path=db_path, **q)
     monthly_df = get_monthly_sla_trend(db_path=db_path, **q)
     samples_df = get_resolution_time_samples(limit=12000, db_path=db_path, **q)
 
@@ -86,6 +89,11 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             text="sla_compliance_pct",
             color="clock_type",
             color_discrete_map={"WORKING": PRIMARY_NAVY, "24X7": "#0E8A9D"},
+            labels={
+                "sla_compliance_pct": "SLA Compliance (%)",
+                "category": "Category",
+                "clock_type": "SLA Clock",
+            },
         )
         fig_cat.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
         apply_blue_theme(fig_cat, "SLA Compliance (%) by Complaint Type")
@@ -111,6 +119,8 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         )
         fig_late.update_layout(barmode="stack")
         apply_blue_theme(fig_late, "Late vs Within-SLA Resolved Complaints by Type")
+        fig_late.update_xaxes(title_text="Category")
+        fig_late.update_yaxes(title_text="Complaints")
         st.plotly_chart(fig_late, width="stretch")
 
     col3, col4 = st.columns(2)
@@ -126,7 +136,8 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             )
         )
         apply_blue_theme(fig_trend, "Monthly SLA Compliance Trend (%)")
-        fig_trend.update_yaxes(range=[0, 105])
+        fig_trend.update_xaxes(title_text="Reporting Month")
+        fig_trend.update_yaxes(title_text="SLA %", range=[0, 105])
         st.plotly_chart(fig_trend, width="stretch")
 
     with col4:
@@ -138,6 +149,10 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 color="category",
                 points=False,
                 color_discrete_sequence=BLUE_PALETTE,
+                labels={
+                    "category": "Category",
+                    "sla_resolution_hours": "Resolution Time (SLA hrs)",
+                },
             )
             apply_blue_theme(
                 fig_box,
@@ -146,17 +161,74 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             )
             st.plotly_chart(fig_box, width="stretch")
 
-    fig_zone = px.bar(
-        zone_df.sort_values("sla_compliance_pct", ascending=True),
-        x="zone",
-        y="sla_compliance_pct",
-        text="sla_compliance_pct",
-        color="late_resolved",
-        color_continuous_scale=["#3898EC", "#0B4F8A", "#B91C1C"],
-    )
-    fig_zone.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
-    apply_blue_theme(fig_zone, "SLA Compliance (%) by Zone", height=360, show_legend=False)
-    st.plotly_chart(fig_zone, width="stretch")
+    col5, col6 = st.columns(2)
+    with col5:
+        fig_target = go.Figure()
+        fig_target.add_trace(
+            go.Bar(
+                x=cat_df["category"],
+                y=cat_df["time_allowed_hrs"],
+                name="Target (hrs)",
+                marker_color="#94A3B8",
+            )
+        )
+        fig_target.add_trace(
+            go.Bar(
+                x=cat_df["category"],
+                y=cat_df["median_resolution_hours"],
+                name="Median (hrs)",
+                marker_color=PRIMARY_NAVY,
+            )
+        )
+        fig_target.add_trace(
+            go.Bar(
+                x=cat_df["category"],
+                y=cat_df["p90_resolution_hours"],
+                name="P90 (hrs)",
+                marker_color=ACCENT_BLUE,
+            )
+        )
+        fig_target.update_layout(barmode="group")
+        apply_blue_theme(fig_target, "Contract Target vs Median & P90 Resolution Hours", height=360)
+        fig_target.update_xaxes(title_text="Category")
+        fig_target.update_yaxes(title_text="Hours")
+        st.plotly_chart(fig_target, width="stretch")
+
+    with col6:
+        fig_zone = px.bar(
+            zone_df.sort_values("sla_compliance_pct", ascending=True),
+            x="zone",
+            y="sla_compliance_pct",
+            text="sla_compliance_pct",
+            color="late_resolved",
+            color_continuous_scale=["#3898EC", "#0B4F8A", "#B91C1C"],
+            labels={
+                "zone": "Zone",
+                "sla_compliance_pct": "SLA Compliance (%)",
+                "late_resolved": "Late Resolved",
+            },
+        )
+        fig_zone.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+        apply_blue_theme(fig_zone, "SLA Compliance (%) by Zone", height=360, show_legend=False)
+        fig_zone.update_layout(coloraxis_showscale=False)
+        st.plotly_chart(fig_zone, width="stretch")
 
     st.markdown("#### SLA Performance Summary by Complaint Type")
-    st.dataframe(cat_df, width="stretch", hide_index=True)
+    st.dataframe(
+        cat_df,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "category": "Category",
+            "time_allowed_hrs": st.column_config.NumberColumn("Target (hrs)", format="%.0f"),
+            "clock_type": "Clock Type",
+            "registered": st.column_config.NumberColumn("Registered", format="%d"),
+            "resolved": st.column_config.NumberColumn("Resolved", format="%d"),
+            "within_sla": st.column_config.NumberColumn("Within SLA", format="%d"),
+            "late_resolved": st.column_config.NumberColumn("Late", format="%d"),
+            "pending": st.column_config.NumberColumn("Pending", format="%d"),
+            "sla_compliance_pct": st.column_config.NumberColumn("SLA %", format="%.1f%%"),
+            "median_resolution_hours": st.column_config.NumberColumn("Median (hrs)", format="%.2f"),
+            "p90_resolution_hours": st.column_config.NumberColumn("P90 (hrs)", format="%.2f"),
+        },
+    )

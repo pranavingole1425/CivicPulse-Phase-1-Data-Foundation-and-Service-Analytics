@@ -18,11 +18,20 @@ services:
       DATA_REJECTED_DIR: ${DATA_REJECTED_DIR:-/app/data/rejected}
       DATA_PROCESSED_DIR: ${DATA_PROCESSED_DIR:-/app/data/processed}
       PARQUET_DIR: ${PARQUET_DIR:-/app/data/processed}
+      TARGETS_FILE: ${TARGETS_FILE:-/app/data/raw/KJSL_complaints_targets.csv}
       LOG_DIR: ${LOG_DIR:-/app/logs}
       APP_LOG_FILE: ${APP_LOG_FILE:-/app/logs/civicpulse_app.log}
       INGESTION_LOG_DIR: ${INGESTION_LOG_DIR:-/app/logs/ingestion}
       REPORTS_DIR: ${REPORTS_DIR:-/app/reports}
+      SNAPSHOTS_DIR: ${SNAPSHOTS_DIR:-/app/reports/regulatory/snapshots}
       STREAMLIT_SERVER_PORT: ${STREAMLIT_SERVER_PORT:-8501}
+      SLA_CLOCK_STOP: ${SLA_CLOCK_STOP:-close_dt}
+      INCIDENT_WINDOW_HOURS: ${INCIDENT_WINDOW_HOURS:-6.0}
+      INCIDENT_RESOLUTION_RULE: ${INCIDENT_RESOLUTION_RULE:-last_resolved}
+      INCLUDE_TANKER_REQUESTS: ${INCLUDE_TANKER_REQUESTS:-false}
+      NORMALIZE_SEPTEMBER_UTC_OFFSET: ${NORMALIZE_SEPTEMBER_UTC_OFFSET:-true}
+      ROLLUP_ZONE7_SUBZONES: ${ROLLUP_ZONE7_SUBZONES:-false}
+      AS_OF_TIMESTAMP: ${AS_OF_TIMESTAMP:-2026-11-01 00:00:00}
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs

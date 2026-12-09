@@ -1,4 +1,4 @@
-"""Smoke tests for the 8-page Streamlit dashboard and Mobile Zone Engineer View."""
+"""Tests for the 8-page Streamlit dashboard, interactive filters, and Mobile View."""
 
 from __future__ import annotations
 
@@ -14,12 +14,11 @@ from src.utils.config import PROJECT_ROOT, Settings, clear_settings_cache
 from streamlit.testing.v1 import AppTest
 
 
-@pytest.mark.unit
-def test_dashboard_renders_all_pages_without_exception(
+def _build_dashboard_test_warehouse(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-) -> None:
-    """Verify all 8 dashboard pages and Mobile Zone Engineer View render cleanly."""
+) -> Path:
+    """Create a multi-zone, multi-month DuckDB warehouse for dashboard AppTest suites."""
     raw_dir = tmp_path / "data" / "raw"
     raw_dir.mkdir(parents=True)
     targets = raw_dir / "KJSL_complaints_targets.csv"
@@ -55,6 +54,32 @@ def test_dashboard_renders_all_pages_without_exception(
                 "LOCALITY": "Mahakal",
                 "RESOLVED_DT": "",
             },
+            {
+                "COMP_NO": "KJ_DASH_3",
+                "REG_DT": "12-10-2026 11:00",
+                "CLOSE_DT": "",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 7A",
+                "STATUS": "IN PROGRESS",
+                "SOURCE": "WEB",
+                "CONSUMER": "Hidden Citizen 3",
+                "MOBILE": "9999999993",
+                "LOCALITY": "Nanakheda",
+                "RESOLVED_DT": "",
+            },
+            {
+                "COMP_NO": "KJ_DASH_4",
+                "REG_DT": "12-10-2026 12:00",
+                "CLOSE_DT": "12-10-2026 16:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 7B",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "Hidden Citizen 4",
+                "MOBILE": "9999999994",
+                "LOCALITY": "Nanakheda",
+                "RESOLVED_DT": "",
+            },
         ]
     ).to_csv(raw_dir / "KJSL_complaints_2026_10.csv", index=False)
 
@@ -85,6 +110,16 @@ def test_dashboard_renders_all_pages_without_exception(
     monkeypatch.setenv("DUCKDB_PATH", str(db_path))
     monkeypatch.setenv("REPORTS_DIR", str(cfg.reports_dir))
     monkeypatch.setenv("SNAPSHOTS_DIR", str(cfg.snapshots_dir))
+    return db_path
+
+
+@pytest.mark.unit
+def test_dashboard_renders_all_pages_without_exception(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify all 8 dashboard pages and Mobile Zone Engineer View render cleanly."""
+    _build_dashboard_test_warehouse(monkeypatch, tmp_path)
 
     app_file = PROJECT_ROOT / "dashboard" / "app.py"
     at = AppTest.from_file(str(app_file), default_timeout=30)
@@ -104,5 +139,53 @@ def test_dashboard_renders_all_pages_without_exception(
     ):
         at.sidebar.radio[0].set_value(page_label).run()
         assert not at.exception, f"Exception on {page_label}: {at.exception}"
+
+    clear_settings_cache()
+
+
+@pytest.mark.unit
+def test_dashboard_interactive_filters_zone7_rollup_and_mobile_scope(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify sidebar Zone 7A/7B rollup, category/zone filters, and mobile view work end-to-end."""
+    _build_dashboard_test_warehouse(monkeypatch, tmp_path)
+
+    app_file = PROJECT_ROOT / "dashboard" / "app.py"
+    at = AppTest.from_file(str(app_file), default_timeout=30)
+    at.run()
+    assert not at.exception, at.exception
+
+    # Toggle Zone 7A & 7B rollup ON and verify ZONE 7 appears in zone multiselect options
+    at.sidebar.checkbox(key="cp_zone_rollup").check().run()
+    assert not at.exception, at.exception
+    zone_options = at.sidebar.multiselect(key="cp_zones").options
+    assert "ZONE 7" in zone_options
+    assert "ZONE 7A" not in zone_options
+    assert "ZONE 7B" not in zone_options
+
+    # Filter to ZONE 7 + LEAKAGE across Executive Overview and Backlog Management
+    at.sidebar.multiselect(key="cp_zones").select("ZONE 7").run()
+    at.sidebar.multiselect(key="cp_categories").select("LEAKAGE").run()
+    assert not at.exception, at.exception
+
+    at.sidebar.radio[0].set_value("5. Backlog Management").run()
+    assert not at.exception, at.exception
+    assert len(at.dataframe) >= 1
+    assert set(at.dataframe[0].value["zone_name"].unique()) == {"ZONE 7"}
+
+    # Reset filters button restores defaults cleanly
+    at.sidebar.button(key="cp_reset_filters").click().run()
+    assert not at.exception, at.exception
+    assert at.sidebar.checkbox(key="cp_zone_rollup").value is False
+    assert at.sidebar.multiselect(key="cp_zones").value == []
+
+    # Mobile Zone Engineer View scopes overdue complaints strictly to the chosen zone
+    at.sidebar.radio[0].set_value("Mobile Zone Engineer View").run()
+    assert not at.exception, at.exception
+    at.selectbox(key="cp_mobile_zone").select("ZONE 4").run()
+    assert not at.exception, at.exception
+    assert len(at.dataframe) >= 1
+    assert set(at.dataframe[0].value["comp_no"].tolist()) == {"KJ_DASH_2"}
 
     clear_settings_cache()

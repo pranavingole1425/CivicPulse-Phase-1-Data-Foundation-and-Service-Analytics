@@ -33,7 +33,7 @@ BLUE_PALETTE: list[str] = [
 
 
 def inject_dashboard_styles() -> None:
-    """Apply CivicPulse blue-and-white enterprise CSS with mobile responsiveness."""
+    """Apply CivicPulse blue-and-white enterprise CSS with tablet/mobile responsiveness."""
     st.markdown(
         """
         <style>
@@ -45,12 +45,16 @@ def inject_dashboard_styles() -> None:
                 background-color: #FFFFFF;
                 border-right: 1px solid #D6E6F5;
             }
+            .block-container {
+                padding-top: 1.5rem;
+                padding-bottom: 2rem;
+            }
             .cp-header {
                 background: linear-gradient(135deg, #0B4F8A 0%, #1D6FA5 100%);
                 color: #FFFFFF;
                 padding: 1.15rem 1.4rem;
                 border-radius: 10px;
-                margin-bottom: 1rem;
+                margin-bottom: 0.9rem;
                 box-shadow: 0 2px 8px rgba(11, 79, 138, 0.12);
             }
             .cp-header h1 {
@@ -64,6 +68,21 @@ def inject_dashboard_styles() -> None:
                 margin: 0.25rem 0 0 0;
                 font-size: 0.9rem;
                 color: #DCEEFF;
+            }
+            .cp-filter-pills {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 0.4rem;
+                margin-bottom: 0.8rem;
+            }
+            .cp-pill {
+                background-color: #FFFFFF;
+                border: 1px solid #CFE2F3;
+                color: #0B4F8A;
+                border-radius: 999px;
+                padding: 0.2rem 0.65rem;
+                font-size: 0.76rem;
+                font-weight: 600;
             }
             .cp-kpi-grid {
                 display: grid;
@@ -122,16 +141,41 @@ def inject_dashboard_styles() -> None:
                 font-size: 0.87rem;
                 color: #78350F;
             }
+            @media (max-width: 1024px) {
+                div[data-testid="stHorizontalBlock"] {
+                    flex-wrap: wrap;
+                    gap: 0.6rem;
+                }
+            }
             @media (max-width: 768px) {
+                .block-container {
+                    padding-left: 0.85rem;
+                    padding-right: 0.85rem;
+                }
+                .cp-header {
+                    padding: 0.9rem 1rem;
+                }
                 .cp-header h1 {
                     font-size: 1.15rem;
+                }
+                .cp-header p {
+                    font-size: 0.8rem;
                 }
                 .cp-kpi-grid {
                     grid-template-columns: repeat(2, 1fr);
                     gap: 0.5rem;
                 }
                 .cp-kpi-value {
-                    font-size: 1.2rem;
+                    font-size: 1.18rem;
+                }
+                div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
+                    min-width: 100% !important;
+                    flex: 1 1 100% !important;
+                }
+            }
+            @media (max-width: 420px) {
+                .cp-kpi-grid {
+                    grid-template-columns: 1fr;
                 }
             }
         </style>
@@ -195,13 +239,21 @@ def apply_blue_theme(
     """Apply consistent blue/white enterprise styling and disable Plotly animations."""
     fig.update_layout(
         title=dict(text=title, font=dict(size=15, color=PRIMARY_NAVY), x=0.01),
+        autosize=True,
         height=height,
         paper_bgcolor="#FFFFFF",
         plot_bgcolor="#FFFFFF",
         font=dict(color=SLATE_TEXT, size=12),
         margin=dict(l=40, r=20, t=48 if title else 24, b=40),
         showlegend=show_legend,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1.0,
+            title_text="",
+        ),
         transition_duration=0,
     )
     fig.update_xaxes(showgrid=False, linecolor="#CBD5E1", tickfont=dict(color=MUTED_TEXT))

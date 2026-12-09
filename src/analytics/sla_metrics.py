@@ -25,10 +25,16 @@ def get_sla_kpis(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> dict[str, Any]:
     """Compute central SLA KPIs (E–H) over resolved complaints with valid targets."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -79,10 +85,16 @@ def get_sla_by_category(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> pd.DataFrame:
     """Return SLA performance, median, and P90 resolution hours by category."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -127,7 +139,12 @@ def get_sla_by_zone(
     """Return ranked zone performance across all complaints and leakage repairs."""
     zone_col = "zone_group" if use_zone_group else "zone_name"
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -189,10 +206,16 @@ def get_monthly_sla_trend(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> pd.DataFrame:
     """Return monthly SLA compliance %, late count, median, and P90 resolution time."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -231,10 +254,16 @@ def get_resolution_time_samples(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> pd.DataFrame:
     """Return resolved complaint durations for histogram/boxplot visualizations."""
     where_sql, params = build_complaint_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -259,9 +288,23 @@ def get_resolution_time_samples(
 def get_leakage_zone_ranking(
     use_zone_group: bool = True,
     db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
 ) -> pd.DataFrame:
     """Answer client question part 1: zone ranking on leakage repair SLA misses."""
+    del categories  # Leakage ranking is always scoped to LEAKAGE
     zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = build_complaint_where_clause(
+        start_date,
+        end_date,
+        ["LEAKAGE"],
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
         return conn.execute(
@@ -297,19 +340,34 @@ def get_leakage_zone_ranking(
                 ROUND(QUANTILE_CONT(sla_resolution_hours, 0.90) FILTER (WHERE is_resolved), 2)
                     AS p90_working_hrs
             FROM fact_complaints
-            WHERE category = 'LEAKAGE'
+            WHERE {where_sql}
             GROUP BY {zone_col}
             ORDER BY late_repairs DESC, leakage_sla_pct ASC
-            """
+            """,
+            params,
         ).df()
 
 
 def get_leakage_monthly_zone_trend(
     use_zone_group: bool = True,
     db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
 ) -> pd.DataFrame:
     """Answer client question part 2: 12-month leakage trend across zones."""
+    del categories  # Leakage trend is always scoped to LEAKAGE
     zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = build_complaint_where_clause(
+        start_date,
+        end_date,
+        ["LEAKAGE"],
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
         return conn.execute(
@@ -326,8 +384,9 @@ def get_leakage_monthly_zone_trend(
                     1
                 ) AS leakage_sla_pct
             FROM fact_complaints
-            WHERE category = 'LEAKAGE'
+            WHERE {where_sql}
             GROUP BY reporting_month, {zone_col}
             ORDER BY reporting_month, zone
-            """
+            """,
+            params,
         ).df()

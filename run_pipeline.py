@@ -284,16 +284,12 @@ def _stage_reporting(settings: Settings, has_data: bool, skip_reports: bool) -> 
         return "Skipped reporting (no warehouse data present)"
 
     newly_filed = file_all_available_snapshots(settings=settings)
-    months = sorted(discover_monthly_files(settings.data_raw_dir).keys())
-    if months:
-        latest_month = months[-1]
-    else:
-        from src.database.connection import duckdb_connection
+    from src.reporting.monthly_return import list_filed_months
 
-        with duckdb_connection(db_path=settings.duckdb_path, read_only=True) as conn:
-            m_row = conn.execute("SELECT MAX(reporting_month) FROM fact_complaints").fetchone()
-        latest_month = str(m_row[0]) if (m_row and m_row[0]) else "2026-10"
-    export_monthly_return_bundle(latest_month, settings=settings)
+    filed_df = list_filed_months(db_path=settings.duckdb_path)
+    filed_months = filed_df["reporting_month"].tolist() if not filed_df.empty else []
+    for reporting_month in filed_months:
+        export_monthly_return_bundle(reporting_month, settings=settings)
 
     # Latest 7-day window in dataset (2026-10-25..2026-10-31 when 2026-10 is present)
     with check_latest_week_end(settings) as week_end_str:
@@ -301,8 +297,8 @@ def _stage_reporting(settings: Settings, has_data: bool, skip_reports: bool) -> 
 
     findings = generate_management_findings_report(settings=settings)
     return (
-        f"Snapshots newly filed={len(newly_filed)}, latest monthly/weekly bundles exported, "
-        f"findings report generated ({len(findings['charts'])} charts)"
+        f"Snapshots newly filed={len(newly_filed)}, monthly bundles exported={len(filed_months)}, "
+        f"weekly bundle exported, findings report generated ({len(findings['charts'])} charts)"
     )
 
 

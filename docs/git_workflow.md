@@ -1,19 +1,20 @@
 # Git Collaboration Workflow – CivicPulse
 
-This guide defines the branch strategy, daily Git workflow, and data-protection rules for the four-member CivicPulse development team at LogicVeda Technologies.
+This guide defines the branch strategy, daily Git workflow, and data-protection rules for the five-role CivicPulse development team at LogicVeda Technologies.
 
 ---
 
 ## 1. Branch Strategy
 
-| Branch | Purpose | Owner / Policy |
+| Branch | Purpose | Role Owner |
 | :--- | :--- | :--- |
 | `main` | Stable, release-ready project baseline | Protected; updated only via reviewed PRs from `develop` |
 | `develop` | Integration branch for team milestones | Shared integration; updated via PRs from `feature/*` branches |
-| `feature/ingestion` | Monthly CSV ingestion, Parquet staging, duplicate prevention, run logs | Member 1 – Data Engineering |
-| `feature/validation` | Row-level validation, rejection codes, data quality reports | Member 2 – Data Validation |
-| `feature/analytics` | SQL models, KPIs, SLA metrics, zone performance | Member 3 – Data Analytics |
-| `feature/dashboard` | Streamlit pages, charts, management & regulatory reports | Member 4 – Dashboard & Reporting |
+| `feature/loader` *(or `feature/ingestion`)* | Monthly CSV ingestion, SHA-256 idempotency, run logs, pipeline entrypoint | Role 1 – Loader |
+| `feature/checks` *(or `feature/validation`)* | Pandera/row-level validation, reason codes, PII stripping, quality reports | Role 2 – Checks |
+| `feature/warehouse` | Transformation, SLA clocks, Parquet persistence, DuckDB star schema SQL | Role 3 – Warehouse |
+| `feature/measures` *(or `feature/analytics`)* | Single-source SQL KPIs, SLA metrics, backlog/ageing, 6h incidents, zone performance | Role 4 – Measures |
+| `feature/dashboard` | Streamlit pages, charts, weekly/regulatory & management findings reports | Role 5 – Dashboard & Report |
 
 ---
 
@@ -32,17 +33,18 @@ When the remote repository URL is approved by the project mentor/lead, link `ori
 git remote add origin <REMOTE_REPOSITORY_URL>
 ```
 
-Initialize `develop` and the four feature branches once an initial commit exists on `main`:
+Initialize `develop` and the five role branches once an initial commit exists on `main`:
 
 ```bash
 git checkout -b develop
 git push -u origin main develop
 
-# Each member creates their branch from develop:
-git checkout -b feature/ingestion develop   # Member 1
-git checkout -b feature/validation develop  # Member 2
-git checkout -b feature/analytics develop   # Member 3
-git checkout -b feature/dashboard develop   # Member 4
+# Each role creates its branch from develop:
+git checkout -b feature/loader develop     # Role 1 – Loader
+git checkout -b feature/checks develop     # Role 2 – Checks
+git checkout -b feature/warehouse develop  # Role 3 – Warehouse
+git checkout -b feature/measures develop   # Role 4 – Measures
+git checkout -b feature/dashboard develop  # Role 5 – Dashboard & Report
 ```
 
 ---

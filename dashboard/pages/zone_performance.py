@@ -16,6 +16,7 @@ from dashboard.components import (
     BLUE_PALETTE,
     DashboardFilters,
     apply_blue_theme,
+    render_active_filter_bar,
     render_info_banner,
     render_kpi_cards,
 )
@@ -24,13 +25,10 @@ from dashboard.components import (
 def render(db_path: Path, filters: DashboardFilters) -> None:
     """Render all-zone ranking, worst-performing zones, and 12-month leakage trend."""
     st.subheader("Zone Performance & Leakage Target Analysis")
+    render_active_filter_bar(filters)
     q = filters.as_query_kwargs()
 
-    zone_df = get_sla_by_zone(
-        use_zone_group=filters.use_zone_group,
-        db_path=db_path,
-        **q,
-    )
+    zone_df = get_sla_by_zone(db_path=db_path, **q)
     if zone_df.empty:
         st.info("No zone records match the selected filters.")
         return
@@ -77,11 +75,17 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             text="sla_compliance_pct",
             color="late_leakage_repairs",
             color_continuous_scale=["#3898EC", "#0B4F8A", "#B91C1C"],
+            labels={
+                "sla_compliance_pct": "SLA Compliance (%)",
+                "zone": "Zone",
+                "late_leakage_repairs": "Late Leakage",
+            },
         )
         fig_sla.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
         apply_blue_theme(
             fig_sla, "Overall SLA Compliance (%) by Zone", height=440, show_legend=False
         )
+        fig_sla.update_layout(coloraxis_showscale=False)
         st.plotly_chart(fig_sla, width="stretch")
 
     with col2:
@@ -93,9 +97,19 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             text="late_leakage_repairs",
             color="leakage_sla_pct",
             color_continuous_scale=["#B91C1C", "#3898EC", "#0B4F8A"],
+            labels={
+                "late_leakage_repairs": "Late Leakage Repairs",
+                "zone": "Zone",
+                "leakage_sla_pct": "Leakage SLA %",
+            },
         )
         fig_leak.update_traces(texttemplate="%{text:,}", textposition="outside")
-        apply_blue_theme(fig_leak, "Late Leakage Repairs by Zone (24h Working SLA)", height=440)
+        apply_blue_theme(
+            fig_leak,
+            "Late Leakage Repairs by Zone (24h Working SLA)",
+            height=440,
+            show_legend=False,
+        )
         st.plotly_chart(fig_leak, width="stretch")
 
     st.markdown("#### Complete Zone Performance Ranking (Worst SLA First)")
@@ -110,6 +124,8 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             "resolved_complaints": st.column_config.NumberColumn("Resolved", format="%d"),
             "pending_complaints": st.column_config.NumberColumn("Pending", format="%d"),
             "overdue_complaints": st.column_config.NumberColumn("Overdue", format="%d"),
+            "within_sla": st.column_config.NumberColumn("Within SLA", format="%d"),
+            "late_resolved": st.column_config.NumberColumn("Late Resolved", format="%d"),
             "total_leakage": st.column_config.NumberColumn("Total Leakage", format="%d"),
             "late_leakage_repairs": st.column_config.NumberColumn("Late Leakage", format="%d"),
             "sla_compliance_pct": st.column_config.NumberColumn("SLA %", format="%.1f%%"),
@@ -119,16 +135,15 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         },
     )
 
-    st.markdown("#### 12-Month Leakage SLA Trend (Worst-Performing Zones)")
-    leak_rank = get_leakage_zone_ranking(use_zone_group=filters.use_zone_group, db_path=db_path)
-    leak_monthly = get_leakage_monthly_zone_trend(
-        use_zone_group=filters.use_zone_group, db_path=db_path
-    )
+    st.markdown("#### Leakage Repair Target Trend (Filtered Period)")
+    leak_rank = get_leakage_zone_ranking(db_path=db_path, **q)
+    leak_monthly = get_leakage_monthly_zone_trend(db_path=db_path, **q)
     if not leak_rank.empty and not leak_monthly.empty:
         focus_zones = st.multiselect(
-            "Select Zones to Compare Monthly Leakage SLA Trend",
+            "Compare Zones on Monthly Leakage SLA Trend",
             options=leak_rank["zone"].tolist(),
             default=leak_rank["zone"].head(5).tolist(),
+            key="cp_zone_perf_focus",
         )
         plot_df = (
             leak_monthly[leak_monthly["zone"].isin(focus_zones)] if focus_zones else leak_monthly
@@ -140,8 +155,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             color="zone",
             markers=True,
             color_discrete_sequence=BLUE_PALETTE,
+            labels={
+                "reporting_month": "Reporting Month",
+                "leakage_sla_pct": "Leakage SLA %",
+                "zone": "Zone",
+            },
         )
         apply_blue_theme(fig_trend, "Monthly Leakage SLA Compliance (%) by Zone", height=380)
+        fig_trend.update_yaxes(range=[0, 105])
         st.plotly_chart(fig_trend, width="stretch")
 
         render_info_banner(

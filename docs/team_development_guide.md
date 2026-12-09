@@ -1,20 +1,21 @@
 # Team Development Guide – CivicPulse (Phase 1)
 
 **Client:** Kshipra Jal Seva Limited (KJSL), Ujjain  
-**Engineering Team:** LogicVeda Technologies (4 Developers)
+**Engineering Team:** LogicVeda Technologies (5 Roles: Loader, Checks, Warehouse, Measures, Dashboard & Report)
 
-This document defines module ownership, coding standards, shared database conventions, and integration expectations so all four team members can develop in parallel without schema or environment conflicts.
+This document defines module ownership, coding standards, shared database conventions, and integration expectations so all five role owners can develop in parallel without schema or environment conflicts.
 
 ---
 
 ## 1. Team Ownership & Module Responsibilities
 
-| Member | Role | Branch | Primary Folders | Core Responsibilities |
-| :--- | :--- | :--- | :--- | :--- |
-| **Member 1** | Data Engineering | `feature/ingestion` | `src/ingestion/`, `src/database/`, `src/transformation/`, `data/`, `sql/schema/` | Monthly complaint CSV ingestion, DuckDB & Parquet persistence, duplicate prevention, ingestion run logging (`get_ingestion_logger`), staging/warehouse loading |
-| **Member 2** | Data Validation | `feature/validation` | `src/validation/`, `tests/validation/`, `reports/data_quality/` | Pandera/row-level validation rules, standardized rejection reason codes, routing valid vs rejected records, data quality summary outputs |
-| **Member 3** | Data Analytics | `feature/analytics` | `src/analytics/`, `sql/dimensions/`, `sql/facts/`, `sql/daily/`, `sql/analytics/`, `tests/analytics/` | Star schema SQL definitions, daily aggregates, centralized KPI & SLA calculations, complaint-level and incident-level metrics, zone performance |
-| **Member 4** | Dashboard & Reporting | `feature/dashboard` | `dashboard/`, `src/reporting/`, `reports/management/`, `reports/regulatory/` | Streamlit UI (`app.py`, `pages/`, `components/`), Plotly visualizations, trend analysis, management findings, and regulatory reports |
+| Role | Branch | Primary Folders & Files | Core Responsibilities |
+| :--- | :--- | :--- | :--- |
+| **1. Loader** | `feature/loader` *(alias `feature/ingestion`)* | `src/ingestion/`, `run_pipeline.py`, `scripts/run_pipeline.py`, `Makefile`, `tests/test_ingestion.py`, `tests/test_run_pipeline.py` | Monthly complaint CSV ingestion in any order (`R1`–`R3`), SHA-256 idempotent reloading, `rows_read == rows_loaded + rows_rejected` check, ingestion run logging (`ingestion_log`), one-command pipeline orchestration |
+| **2. Checks** | `feature/checks` *(alias `feature/validation`)* | `src/validation/`, `data/rejected/`, `reports/data_quality/`, `tests/test_validation.py`, `tests/test_duplicates.py` | Pandera/row-level validation (`R4`–`R7`), PII stripping (`CONSUMER`, `MOBILE`), ordered row-check reason codes (`TEST_RECORD` before `DUPLICATE_RECORD`), exclusions, September 2026 timezone offset, monthly data quality note |
+| **3. Warehouse** | `feature/warehouse` | `src/transformation/`, `src/database/`, `sql/schema.sql`, `sql/fact_tables.sql`, `sql/dimension_tables.sql`, `sql/daily_metrics.sql`, `scripts/check_database.py`, `data/processed/` | Dynamic SLA target & holiday enrichment (`R18`–`R19`, `R21`), `24X7` / `WORKING` clock calculation, Parquet outputs, DuckDB star schema (`fact_complaints`, `fact_incidents`, `dim_*`, `daily_service_metrics`, audit & snapshot tables) |
+| **4. Measures** | `feature/measures` *(alias `feature/analytics`)* | `src/analytics/`, `sql/analytics/kpi_verification.sql`, `tests/test_sla.py`, `tests/test_incidents.py` | Single-source SQL KPI & SLA calculations (`R10`–`R20`, `R28`), median/P90 resolution hours, backlog & ageing buckets, 6-hour incident clustering (`INCIDENT_RESOLUTION_RULE`), oldest-first overdue lists |
+| **5. Dashboard & Report** | `feature/dashboard` | `dashboard/`, `src/reporting/`, `reports/management/`, `reports/regulatory/`, `tests/test_dashboard.py`, `tests/test_reports.py` | Immutable monthly regulator returns (`R22`–`R24`), weekly status bundles, Management Findings Report (`<=6` charts, `<=3` recommendations), 8-page Streamlit UI & Mobile Zone View (`R25`–`R30`) |
 
 > **Shared Modules:** `src/utils/config.py`, `src/utils/logger.py`, `src/database/connection.py`, `requirements.txt`, and `pyproject.toml` are shared foundations. Coordinate changes to shared files via PRs into `develop`.
 
@@ -90,8 +91,9 @@ pytest -v
 ## 7. Integration Expectations Across Milestones
 
 1. **Contract-First Handoffs:**
-   - Member 1 -> Member 2: Standardized staging Parquet/DataFrame columns and ingestion `run_id`.
-   - Member 2 -> Member 3: Validated dataset schema + rejection reason summary tables.
-   - Member 3 -> Member 4: Documented SQL views/tables and centralized KPI functions (never re-implement SLA math inside Streamlit UI code).
+   - **Loader -> Checks:** Raw monthly CSV DataFrames and ingestion `run_id`, asserting `rows_read == rows_loaded + rows_rejected`.
+   - **Checks -> Warehouse:** PII-free validated DataFrame + quarantined Parquet/summary with explicit `reason_code`s.
+   - **Warehouse -> Measures:** Pre-materialized DuckDB star schema (`fact_complaints`, `fact_incidents`, `dim_*`, `daily_service_metrics`) accessed via `duckdb_connection(read_only=True)`.
+   - **Measures -> Dashboard & Report:** Centralized SQL-backed KPI functions (never re-implement SLA or incident math inside Streamlit UI or report code).
 2. **Pull Request Cadence:** Merge small, tested increments to `develop` frequently rather than holding large divergent branches.
 3. **CI Must Stay Green:** Every PR targeting `develop` or `main` must pass GitHub Actions (`tests.yml`).

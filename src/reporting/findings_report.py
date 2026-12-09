@@ -25,6 +25,7 @@ from fpdf import FPDF
 from src.analytics.backlog_metrics import get_backlog_kpis
 from src.analytics.complaint_metrics import get_complaint_kpis, get_monthly_complaint_trend
 from src.analytics.incident_metrics import get_incident_summary
+from src.analytics.quality_metrics import get_data_quality_kpis, get_rejection_breakdown
 from src.analytics.sla_metrics import (
     get_leakage_monthly_zone_trend,
     get_leakage_zone_ranking,
@@ -205,17 +206,17 @@ def generate_management_findings_report(
     monthly_sla_df = get_monthly_sla_trend(db_path=cfg.duckdb_path)
     _ = get_monthly_complaint_trend(db_path=cfg.duckdb_path)
 
+    dq_kpis = get_data_quality_kpis(db_path=cfg.duckdb_path)
+    ing_totals = (
+        dq_kpis["total_rows_read"],
+        dq_kpis["total_rows_loaded"],
+        dq_kpis["total_rows_rejected"],
+    )
+    rej_summary_df = get_rejection_breakdown(db_path=cfg.duckdb_path).rename(
+        columns={"rejected_rows": "row_count"}
+    )[["reason_code", "row_count"]]
+
     with duckdb_connection(db_path=cfg.duckdb_path, read_only=True) as conn:
-        ing_totals = conn.execute(
-            """
-            SELECT
-                COALESCE(SUM(rows_read), 0),
-                COALESCE(SUM(rows_loaded), 0),
-                COALESCE(SUM(rows_rejected), 0)
-            FROM ingestion_log
-            WHERE status IN ('SUCCESS', 'REPROCESSED')
-            """
-        ).fetchone()
         inc_zone_df = conn.execute(
             """
             SELECT
@@ -225,16 +226,6 @@ def generate_management_findings_report(
             FROM fact_incidents
             GROUP BY zone_name
             ORDER BY multi_complaint_incidents DESC, total_incidents DESC
-            """
-        ).df()
-        rej_summary_df = conn.execute(
-            """
-            SELECT
-                reason_code,
-                SUM(row_count)::INTEGER AS row_count
-            FROM data_quality_log
-            GROUP BY reason_code
-            ORDER BY row_count DESC
             """
         ).df()
 

@@ -42,7 +42,29 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
 
     qp_zone = st.query_params.get("zone")
     default_idx = zones.index(qp_zone) if qp_zone in zones else 0
-    selected_zone = st.selectbox("Assigned Zone", options=zones, index=default_idx)
+    z_col1, z_col2, z_col3 = st.columns([2, 2, 2])
+    with z_col1:
+        selected_zone = st.selectbox(
+            "Assigned Zone",
+            options=zones,
+            index=default_idx,
+            key="cp_mobile_zone",
+        )
+    with z_col2:
+        mobile_buckets = st.multiselect(
+            "Ageing Bucket",
+            options=["0-24h", "24-48h", "48-72h", "3-7d", ">7d"],
+            default=[],
+            placeholder="All buckets",
+            key="cp_mobile_buckets",
+        )
+    with z_col3:
+        mobile_search = st.text_input(
+            "Search Locality / Complaint",
+            value="",
+            placeholder="Locality or ID",
+            key="cp_mobile_search",
+        )
 
     # Strictly scope all queries to the single selected zone (never expose other zones)
     scoped_zones = [selected_zone]
@@ -50,6 +72,7 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
     end_date = filters.end_date
     categories = filters.categories
     reporting_months = filters.reporting_months
+    use_zone_group = filters.use_zone_group
 
     # 1. OLDEST OVERDUE COMPLAINTS LIST FIRST (before KPIs or charts, for mobile field engineers)
     st.markdown(f"#### Overdue Complaints for {selected_zone} (Oldest First)")
@@ -61,24 +84,28 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
         end_date=end_date,
         categories=categories,
         reporting_months=reporting_months,
+        use_zone_group=use_zone_group,
+        ageing_buckets=mobile_buckets or None,
+        search_text=mobile_search or None,
     )
     if overdue_df.empty:
         st.success(
             f"No overdue complaints in {selected_zone} for the current date/category filters."
         )
     else:
+        display_df = overdue_df[
+            [
+                "comp_no",
+                "category",
+                "locality",
+                "status",
+                "reg_dt",
+                "age_hours",
+                "ageing_bucket",
+            ]
+        ]
         st.dataframe(
-            overdue_df[
-                [
-                    "comp_no",
-                    "category",
-                    "locality",
-                    "status",
-                    "reg_dt",
-                    "age_hours",
-                    "ageing_bucket",
-                ]
-            ],
+            display_df,
             width="stretch",
             hide_index=True,
             column_config={
@@ -91,6 +118,12 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
                 "ageing_bucket": "Bucket",
             },
         )
+        st.download_button(
+            f"Download {selected_zone} Overdue CSV (Zero PII)",
+            data=display_df.to_csv(index=False).encode("utf-8"),
+            file_name=f"overdue_{selected_zone.lower().replace(' ', '_')}.csv",
+            mime="text/csv",
+        )
 
     # 2. Zone-scoped KPIs & chart AFTER the actionable overdue list
     comp_kpis = get_complaint_kpis(
@@ -100,6 +133,7 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
         categories=categories,
         zones=scoped_zones,
         reporting_months=reporting_months,
+        use_zone_group=use_zone_group,
     )
     backlog_kpis = get_backlog_kpis(
         db_path=db_path,
@@ -108,6 +142,7 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
         categories=categories,
         zones=scoped_zones,
         reporting_months=reporting_months,
+        use_zone_group=use_zone_group,
     )
 
     render_kpi_cards(
@@ -130,6 +165,7 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
         categories=categories,
         zones=scoped_zones,
         reporting_months=reporting_months,
+        use_zone_group=use_zone_group,
     )
     if not ageing_df.empty:
         fig_age = px.bar(
@@ -138,6 +174,7 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
             y="overdue_complaints",
             color="ageing_bucket",
             color_discrete_sequence=BLUE_PALETTE,
+            labels={"ageing_bucket": "Ageing Bucket", "overdue_complaints": "Overdue Complaints"},
         )
         apply_blue_theme(
             fig_age,

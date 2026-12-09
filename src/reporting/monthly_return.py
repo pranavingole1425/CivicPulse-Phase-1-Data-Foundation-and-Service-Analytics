@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from fpdf import FPDF
+from fpdf import FPDF, XPos, YPos
 
 from src.database.connection import duckdb_connection
 from src.utils.config import Settings, get_settings
@@ -285,24 +285,33 @@ def export_monthly_return_pdf(df: pd.DataFrame, reporting_month: str, output_pat
     pdf = FPDF(orientation="P", unit="mm", format="A4")
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 13)
-    pdf.cell(0, 8, "KSHIPRA JAL SEVA LIMITED", ln=True, align="C")
+    pdf.cell(0, 8, "KSHIPRA JAL SEVA LIMITED", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
     pdf.set_font("Helvetica", "", 8)
     pdf.cell(
         0,
         5,
         "Registered Office: Jal Bhavan, Dewas Road, Ujjain 456010",
-        ln=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
         align="C",
     )
     pdf.ln(2)
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 7, "MONTHLY RETURN OF CONSUMER COMPLAINTS", ln=True, align="C")
+    pdf.cell(
+        0,
+        7,
+        "MONTHLY RETURN OF CONSUMER COMPLAINTS",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+        align="C",
+    )
     pdf.set_font("Helvetica", "", 9)
     pdf.cell(
         0,
         6,
         f"Month: {reporting_month}    |    Licensee: Kshipra Jal Seva Limited",
-        ln=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
     )
     pdf.ln(2)
 
@@ -334,13 +343,15 @@ def export_monthly_return_pdf(df: pd.DataFrame, reporting_month: str, output_pat
         0,
         5,
         "To be filed by the 10th of the following month. Figures once filed are not to be revised.",
-        ln=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
     )
     pdf.cell(
         0,
         5,
         "Provisional SLA note: Clock endpoint configurable pending Open Point 1 confirmation.",
-        ln=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
     )
     pdf.output(str(output_path))
     return output_path

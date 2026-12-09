@@ -6,6 +6,7 @@ from pathlib import Path
 
 import plotly.express as px
 import streamlit as st
+from src.analytics.complaint_metrics import get_filter_options
 from src.analytics.quality_metrics import (
     get_data_quality_kpis,
     get_monthly_loading_history,
@@ -23,12 +24,22 @@ from dashboard.components import (
 
 def render(db_path: Path, filters: DashboardFilters) -> None:
     """Render ingestion reconciliation, rejection reason codes, anomalies, and run history."""
-    del filters  # Data quality audit reflects full pipeline ingestion runs
     st.subheader("Data Quality & Ingestion Audit")
 
-    dq = get_data_quality_kpis(db_path=db_path)
-    rej_df = get_rejection_breakdown(db_path=db_path)
-    hist_df = get_monthly_loading_history(db_path=db_path)
+    available_months = get_filter_options(db_path=db_path)["reporting_months"]
+    default_months = [m for m in (filters.reporting_months or []) if m in available_months]
+    selected_months = st.multiselect(
+        "Filter Audit by Reporting Month(s)",
+        options=available_months,
+        default=default_months,
+        placeholder="All loaded months",
+        key="cp_dq_months",
+    )
+    active_months = selected_months or None
+
+    dq = get_data_quality_kpis(db_path=db_path, reporting_months=active_months)
+    rej_df = get_rejection_breakdown(db_path=db_path, reporting_months=active_months)
+    hist_df = get_monthly_loading_history(db_path=db_path, reporting_months=active_months)
 
     reconciled = dq["total_rows_read"] == (dq["total_rows_loaded"] + dq["total_rows_rejected"])
     render_info_banner(
@@ -83,6 +94,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 text="rejected_rows",
                 color="reason_code",
                 color_discrete_sequence=BLUE_PALETTE,
+                labels={"rejected_rows": "Rejected Rows", "reason_code": "Reason Code"},
             )
             fig_rej.update_traces(texttemplate="%{text:,}", textposition="outside")
             fig_rej.update_layout(yaxis=dict(categoryorder="total ascending"))
@@ -96,7 +108,19 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         if rej_df.empty:
             st.info("No rejected records logged.")
         else:
-            st.dataframe(rej_df, width="stretch", hide_index=True)
+            st.dataframe(
+                rej_df,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "reason_code": "Reason Code",
+                    "rejected_rows": st.column_config.NumberColumn("Rejected Rows", format="%d"),
+                    "months_affected": st.column_config.NumberColumn("Months", format="%d"),
+                    "share_of_rejections_pct": st.column_config.NumberColumn(
+                        "Share %", format="%.1f%%"
+                    ),
+                },
+            )
 
         st.markdown("##### Observed Dataset Anomalies Retained for Audit")
         st.write(
@@ -112,4 +136,19 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
     if hist_df.empty:
         st.info("No ingestion runs recorded yet.")
     else:
-        st.dataframe(hist_df, width="stretch", hide_index=True)
+        st.dataframe(
+            hist_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "reporting_month": "Month",
+                "file_name": "Source File",
+                "status": "Status",
+                "rows_read": st.column_config.NumberColumn("Read", format="%d"),
+                "rows_loaded": st.column_config.NumberColumn("Loaded", format="%d"),
+                "rows_rejected": st.column_config.NumberColumn("Rejected", format="%d"),
+                "duration_seconds": st.column_config.NumberColumn("Duration (s)", format="%.3f"),
+                "started_at": "Started At",
+                "notes": "Audit Notes",
+            },
+        )

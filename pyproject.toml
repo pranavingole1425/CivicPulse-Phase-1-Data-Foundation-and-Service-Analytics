@@ -1,6 +1,6 @@
 [project]
 name = "civicpulse"
-version = "0.1.0"
+version = "1.0.0"
 description = "CivicPulse Phase 1: Water and Sewer Utility Service Analytics Platform for Kshipra Jal Seva Limited (KJSL), Ujjain."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

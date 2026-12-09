@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
-from fpdf import FPDF
+from fpdf import FPDF, XPos, YPos
 
 from src.database.connection import duckdb_connection
 from src.utils.config import Settings, get_settings
@@ -127,24 +127,26 @@ def export_weekly_report_pdf(df: pd.DataFrame, week_ending: str, output_path: Pa
     pdf = FPDF(orientation="L", unit="mm", format="A4")
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 13)
-    pdf.cell(0, 8, "KSHIPRA JAL SEVA LIMITED", ln=True, align="C")
+    pdf.cell(0, 8, "KSHIPRA JAL SEVA LIMITED", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
     pdf.set_font("Helvetica", "", 8)
     pdf.cell(
         0,
         5,
         "Registered Office: Jal Bhavan, Dewas Road, Ujjain 456010",
-        ln=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
         align="C",
     )
     pdf.ln(2)
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 7, "WEEKLY COMPLAINT STATUS", ln=True, align="C")
+    pdf.cell(0, 7, "WEEKLY COMPLAINT STATUS", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
     pdf.set_font("Helvetica", "", 9)
     pdf.cell(
         0,
         6,
         f"Week ending: {week_ending}    |    Prepared on: {datetime.now().strftime('%Y-%m-%d')}",
-        ln=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
     )
     pdf.ln(2)
 
@@ -173,7 +175,13 @@ def export_weekly_report_pdf(df: pd.DataFrame, week_ending: str, output_path: Pa
 
     pdf.ln(4)
     pdf.set_font("Helvetica", "I", 8)
-    pdf.cell(0, 5, "Figures by complaint. Burst mains to be noted in remarks.", ln=True)
+    pdf.cell(
+        0,
+        5,
+        "Figures by complaint. Burst mains to be noted in remarks.",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
     pdf.output(str(output_path))
     return output_path
 

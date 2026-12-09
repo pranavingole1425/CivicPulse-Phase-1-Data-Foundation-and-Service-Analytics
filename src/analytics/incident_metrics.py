@@ -207,8 +207,10 @@ def _build_incident_where_clause(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> tuple[str, list[Any]]:
     """Build parameterized SQL WHERE clause for `fact_incidents` queries."""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
     clauses: list[str] = ["1 = 1"]
     params: list[Any] = []
     if start_date:
@@ -223,7 +225,7 @@ def _build_incident_where_clause(
         params.extend(categories)
     if zones:
         placeholders = ", ".join(["?"] * len(zones))
-        clauses.append(f"zone_name IN ({placeholders})")
+        clauses.append(f"{zone_col} IN ({placeholders})")
         params.extend(zones)
     if reporting_months:
         placeholders = ", ".join(["?"] * len(reporting_months))
@@ -239,10 +241,16 @@ def get_incident_summary(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> dict[str, Any]:
     """Query central SQL incident KPIs from `fact_incidents`."""
     where_sql, params = _build_incident_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
@@ -301,6 +309,7 @@ def get_incident_breakdown(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
 ) -> pd.DataFrame:
     """Return incident metrics grouped by `reporting_month`, `zone_name`, or `category`."""
     allowed_groups = {"reporting_month", "zone_name", "zone_group", "category"}
@@ -308,7 +317,12 @@ def get_incident_breakdown(
         raise ValueError(f"group_by must be one of {sorted(allowed_groups)}, got {group_by!r}.")
 
     where_sql, params = _build_incident_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
     order_col = group_by if group_by == "reporting_month" else "total_incidents DESC"
     target = db_path or get_settings().duckdb_path
@@ -345,12 +359,28 @@ def get_multi_complaint_incidents(
     categories: list[str] | None = None,
     zones: list[str] | None = None,
     reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+    min_complaints: int = 2,
+    incident_status: str | None = None,
 ) -> pd.DataFrame:
     """Return multi-complaint (burst) incidents ordered by complaint count descending."""
     cfg = settings or get_settings()
     where_sql, params = _build_incident_where_clause(
-        start_date, end_date, categories, zones, reporting_months
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
     )
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    extra_clauses = ["complaint_count >= ?"]
+    extra_params: list[Any] = [int(min_complaints)]
+    if incident_status and incident_status != "ALL":
+        extra_clauses.append("incident_status = ?")
+        extra_params.append(incident_status)
+    extra_sql = " AND ".join(extra_clauses)
+
     target = db_path or cfg.duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
         return conn.execute(
@@ -359,7 +389,7 @@ def get_multi_complaint_incidents(
                 incident_id,
                 reporting_month,
                 category,
-                zone_name,
+                {zone_col} AS zone_name,
                 locality,
                 first_reg_dt,
                 last_reg_dt,
@@ -370,9 +400,9 @@ def get_multi_complaint_incidents(
                 duration_hours
             FROM fact_incidents
             WHERE {where_sql}
-              AND complaint_count > 1
+              AND {extra_sql}
             ORDER BY complaint_count DESC, first_reg_dt DESC
             LIMIT ?
             """,
-            [*params, limit],
+            [*params, *extra_params, limit],
         ).df()

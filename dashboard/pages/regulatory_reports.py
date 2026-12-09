@@ -57,8 +57,13 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
         ]
     )
 
-    tab_reg, tab_weekly, tab_history = st.tabs(
-        ["Monthly Regulatory Return", "Weekly Complaint Status", "Historical Filed Returns"]
+    tab_reg, tab_weekly, tab_history, tab_findings = st.tabs(
+        [
+            "Monthly Regulatory Return",
+            "Weekly Complaint Status",
+            "Historical Filed Returns",
+            "Management Findings Report",
+        ]
     )
 
     with tab_reg:
@@ -67,12 +72,24 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
             "Select Filed Reporting Month",
             options=months,
             index=len(months) - 1,
+            key="cp_reg_month",
         )
         snap_df = get_monthly_snapshot(selected_month, db_path=db_path)
         zone_df = compute_monthly_zone_breakdown(selected_month, db_path=db_path)
 
         st.markdown(f"##### Official Monthly Return – {selected_month} (Immutable Snapshot)")
-        st.dataframe(snap_df, width="stretch", hide_index=True)
+        st.dataframe(
+            snap_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Registered": st.column_config.NumberColumn("Registered", format="%d"),
+                "Within time": st.column_config.NumberColumn("Within time", format="%d"),
+                "Late": st.column_config.NumberColumn("Late", format="%d"),
+                "Pending": st.column_config.NumberColumn("Pending", format="%d"),
+                "% within time": st.column_config.NumberColumn("% within time", format="%d%%"),
+            },
+        )
 
         bundle = export_monthly_return_bundle(selected_month, settings=settings)
         dl1, dl2, dl3, dl4 = st.columns(4)
@@ -106,7 +123,18 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
             )
 
         st.markdown(f"##### Zone-Wise Internal Breakdown – {selected_month}")
-        st.dataframe(zone_df, width="stretch", hide_index=True)
+        st.dataframe(
+            zone_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Registered": st.column_config.NumberColumn("Registered", format="%d"),
+                "Within time": st.column_config.NumberColumn("Within time", format="%d"),
+                "Late": st.column_config.NumberColumn("Late", format="%d"),
+                "Pending": st.column_config.NumberColumn("Pending", format="%d"),
+                "% within time": st.column_config.NumberColumn("% within time", format="%d%%"),
+            },
+        )
 
     with tab_weekly:
         bounds = get_available_weekly_dates(db_path=db_path)
@@ -124,10 +152,22 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
             value=default_end,
             min_value=min_allowed,
             max_value=default_end,
+            key="cp_weekly_end",
         )
         weekly_df = generate_weekly_report(week_ending, db_path=db_path)
         st.markdown(f"##### Weekly Complaint Status – Week Ending {week_ending.isoformat()}")
-        st.dataframe(weekly_df, width="stretch", hide_index=True)
+        st.dataframe(
+            weekly_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Brought fwd": st.column_config.NumberColumn("Brought fwd", format="%d"),
+                "Registered": st.column_config.NumberColumn("Registered", format="%d"),
+                "Resolved": st.column_config.NumberColumn("Resolved", format="%d"),
+                "Pending": st.column_config.NumberColumn("Pending", format="%d"),
+                "Beyond time": st.column_config.NumberColumn("Beyond time", format="%d"),
+            },
+        )
 
         w_bundle = export_weekly_report_bundle(week_ending, settings=settings)
         w1, w2, w3 = st.columns(3)
@@ -155,4 +195,42 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
 
     with tab_history:
         st.markdown("##### All Historical Filed Monthly Snapshots")
-        st.dataframe(filed_summary, width="stretch", hide_index=True)
+        st.dataframe(
+            filed_summary,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "reporting_month": "Reporting Month",
+                "total_registered": st.column_config.NumberColumn("Registered", format="%d"),
+                "total_within_time": st.column_config.NumberColumn("Within Time", format="%d"),
+                "total_late": st.column_config.NumberColumn("Late", format="%d"),
+                "total_pending": st.column_config.NumberColumn("Pending", format="%d"),
+            },
+        )
+
+    with tab_findings:
+        md_path = settings.reports_dir / "management" / "KJSL_Management_Findings_Report.md"
+        pdf_path = settings.reports_dir / "management" / "KJSL_Management_Findings_Report.pdf"
+        if md_path.is_file():
+            f1, f2 = st.columns(2)
+            with f1:
+                st.download_button(
+                    "Download Findings Report (Markdown)",
+                    data=md_path.read_bytes(),
+                    file_name=md_path.name,
+                    mime="text/markdown",
+                )
+            with f2:
+                if pdf_path.is_file():
+                    st.download_button(
+                        "Download Findings Report (PDF)",
+                        data=pdf_path.read_bytes(),
+                        file_name=pdf_path.name,
+                        mime="application/pdf",
+                    )
+            st.markdown(md_path.read_text(encoding="utf-8"))
+        else:
+            st.info(
+                "Management Findings Report has not been generated yet. "
+                "Run `python run_pipeline.py --all` to generate it."
+            )

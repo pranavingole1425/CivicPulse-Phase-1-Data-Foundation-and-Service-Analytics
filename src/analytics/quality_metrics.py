@@ -11,32 +11,78 @@ from src.database.connection import duckdb_connection
 from src.utils.config import get_settings
 
 
-def get_data_quality_kpis(db_path: Path | None = None) -> dict[str, Any]:
-    """Return pipeline-wide ingestion, rejection, duplicate, and anomaly metrics."""
+def _month_filter_sql(reporting_months: list[str] | None) -> tuple[str, list[Any]]:
+    """Build parameterized reporting_month filter clause."""
+    if not reporting_months:
+        return "1 = 1", []
+    placeholders = ", ".join(["?"] * len(reporting_months))
+    return f"reporting_month IN ({placeholders})", list(reporting_months)
+
+
+def get_data_quality_kpis(
+    db_path: Path | None = None,
+    reporting_months: list[str] | None = None,
+) -> dict[str, Any]:
+    """Return latest-run ingestion, rejection, duplicate, and anomaly metrics.
+
+    Deduplicates `ingestion_log` to the latest `SUCCESS` or `REPROCESSED` run per
+    `reporting_month` so `--force-reprocess` runs never double-count rows.
+    """
+    month_sql, month_params = _month_filter_sql(reporting_months)
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
         ing_row = conn.execute(
-            """
+            f"""
+            WITH latest_runs AS (
+                SELECT
+                    run_id,
+                    reporting_month,
+                    rows_read,
+                    rows_loaded,
+                    rows_rejected,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY reporting_month
+                        ORDER BY started_at DESC, completed_at DESC
+                    ) AS rn
+                FROM ingestion_log
+                WHERE status IN ('SUCCESS', 'REPROCESSED')
+                  AND {month_sql}
+            )
             SELECT
                 COALESCE(SUM(rows_read), 0)::INTEGER AS total_rows_read,
                 COALESCE(SUM(rows_loaded), 0)::INTEGER AS total_rows_loaded,
                 COALESCE(SUM(rows_rejected), 0)::INTEGER AS total_rows_rejected,
                 COUNT(DISTINCT reporting_month)::INTEGER AS months_loaded
-            FROM ingestion_log
-            WHERE status IN ('SUCCESS', 'REPROCESSED')
-            """
+            FROM latest_runs
+            WHERE rn = 1
+            """,
+            month_params,
         ).fetchone()
 
         dup_row = conn.execute(
-            """
-            SELECT COALESCE(SUM(row_count), 0)::INTEGER
-            FROM data_quality_log
-            WHERE reason_code = 'DUPLICATE_RECORD'
-            """
+            f"""
+            WITH latest_runs AS (
+                SELECT
+                    run_id,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY reporting_month
+                        ORDER BY started_at DESC, completed_at DESC
+                    ) AS rn
+                FROM ingestion_log
+                WHERE status IN ('SUCCESS', 'REPROCESSED')
+                  AND {month_sql}
+            )
+            SELECT COALESCE(SUM(dq.row_count), 0)::INTEGER
+            FROM data_quality_log AS dq
+            INNER JOIN latest_runs AS lr ON lr.run_id = dq.run_id
+            WHERE lr.rn = 1
+              AND dq.reason_code = 'DUPLICATE_RECORD'
+            """,
+            month_params,
         ).fetchone()
 
         fact_row = conn.execute(
-            """
+            f"""
             SELECT
                 COUNT(*) FILTER (WHERE zone_name = 'UNALLOCATED')::INTEGER AS unallocated_zones,
                 COUNT(*) FILTER (WHERE is_tz_adjusted)::INTEGER AS tz_adjusted_rows,
@@ -44,7 +90,9 @@ def get_data_quality_kpis(db_path: Path | None = None) -> dict[str, Any]:
                     AS resolved_before_reg_rows,
                 COUNT(*) FILTER (WHERE channel_count > 1)::INTEGER AS multi_channel_retained
             FROM fact_complaints
-            """
+            WHERE {month_sql}
+            """,
+            month_params,
         ).fetchone()
 
     rows_read = int(ing_row[0] or 0)
@@ -66,33 +114,55 @@ def get_data_quality_kpis(db_path: Path | None = None) -> dict[str, Any]:
     }
 
 
-def get_rejection_breakdown(db_path: Path | None = None) -> pd.DataFrame:
-    """Return rejected row counts aggregated by reason code from `data_quality_log`."""
+def get_rejection_breakdown(
+    db_path: Path | None = None,
+    reporting_months: list[str] | None = None,
+) -> pd.DataFrame:
+    """Return latest-run rejected row counts aggregated by reason code."""
+    month_sql, month_params = _month_filter_sql(reporting_months)
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
         return conn.execute(
-            """
+            f"""
+            WITH latest_runs AS (
+                SELECT
+                    run_id,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY reporting_month
+                        ORDER BY started_at DESC, completed_at DESC
+                    ) AS rn
+                FROM ingestion_log
+                WHERE status IN ('SUCCESS', 'REPROCESSED')
+                  AND {month_sql}
+            )
             SELECT
-                reason_code,
-                SUM(row_count)::INTEGER AS rejected_rows,
-                COUNT(DISTINCT reporting_month)::INTEGER AS months_affected,
+                dq.reason_code,
+                SUM(dq.row_count)::INTEGER AS rejected_rows,
+                COUNT(DISTINCT dq.reporting_month)::INTEGER AS months_affected,
                 ROUND(
-                    100.0 * SUM(row_count) / NULLIF(SUM(SUM(row_count)) OVER (), 0),
+                    100.0 * SUM(dq.row_count) / NULLIF(SUM(SUM(dq.row_count)) OVER (), 0),
                     1
                 ) AS share_of_rejections_pct
-            FROM data_quality_log
-            GROUP BY reason_code
-            ORDER BY rejected_rows DESC, reason_code
-            """
+            FROM data_quality_log AS dq
+            INNER JOIN latest_runs AS lr ON lr.run_id = dq.run_id
+            WHERE lr.rn = 1
+            GROUP BY dq.reason_code
+            ORDER BY rejected_rows DESC, dq.reason_code
+            """,
+            month_params,
         ).df()
 
 
-def get_monthly_loading_history(db_path: Path | None = None) -> pd.DataFrame:
+def get_monthly_loading_history(
+    db_path: Path | None = None,
+    reporting_months: list[str] | None = None,
+) -> pd.DataFrame:
     """Return monthly ingestion run log ordered newest-first (read-only)."""
+    month_sql, month_params = _month_filter_sql(reporting_months)
     target = db_path or get_settings().duckdb_path
     with duckdb_connection(db_path=target, read_only=True) as conn:
         return conn.execute(
-            """
+            f"""
             SELECT
                 reporting_month,
                 file_name,
@@ -104,8 +174,10 @@ def get_monthly_loading_history(db_path: Path | None = None) -> pd.DataFrame:
                 started_at,
                 notes
             FROM ingestion_log
+            WHERE {month_sql}
             ORDER BY started_at DESC, reporting_month ASC
-            """
+            """,
+            month_params,
         ).df()
 
 

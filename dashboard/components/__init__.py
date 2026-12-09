@@ -1,8 +1,10 @@
 """Reusable UI components for the CivicPulse Streamlit dashboard."""
 
 from dashboard.components.filters import (
+    ALL_PAGES,
     DashboardFilters,
     is_warehouse_ready,
+    render_active_filter_bar,
     render_sidebar_filters,
 )
 from dashboard.components.styles import (
@@ -21,6 +23,7 @@ from dashboard.components.styles import (
 
 __all__ = [
     "ACCENT_BLUE",
+    "ALL_PAGES",
     "BLUE_PALETTE",
     "DashboardFilters",
     "LIGHT_BLUE",
@@ -30,6 +33,7 @@ __all__ = [
     "apply_blue_theme",
     "inject_dashboard_styles",
     "is_warehouse_ready",
+    "render_active_filter_bar",
     "render_app_header",
     "render_info_banner",
     "render_kpi_cards",

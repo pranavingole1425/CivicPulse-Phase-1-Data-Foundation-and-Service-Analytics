@@ -186,4 +186,6 @@ CivicPulse/
 └── run_pipeline.py         # Main 6-stage one-command pipeline entrypoint
 ```
 
-See [docs/decision_log.md](docs/decision_log.md), [docs/design_document.md](docs/design_document.md), [docs/data_dictionary.md](docs/data_dictionary.md), and [docs/user_guide.md](docs/user_guide.md) for detailed specifications.
+See [docs/client_review_verification.md](docs/client_review_verification.md) for the **Client Review & Acceptance Verification Guide** (self-service SQL queries, file-by-file reconciliation, idempotent reload proof, and zone leakage spot checks).
+
+Also see [docs/decision_log.md](docs/decision_log.md), [docs/design_document.md](docs/design_document.md), [docs/data_dictionary.md](docs/data_dictionary.md), [docs/brd_compliance_audit.md](docs/brd_compliance_audit.md), [docs/client_questions_day3.md](docs/client_questions_day3.md), and [docs/user_guide.md](docs/user_guide.md) for detailed specifications.

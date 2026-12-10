@@ -73,8 +73,8 @@ def get_sla_kpis(
         "sla_compliance_pct": float(row[3] or 0.0),
         "median_resolution_hours": float(row[4] or 0.0),
         "p90_resolution_hours": float(row[5] or 0.0),
-        "sla_clock_stop_rule": str(row[6] or "close_dt"),
-        "is_provisional": True,
+        "sla_clock_stop_rule": str(row[6] or "resolved_dt_client"),
+        "is_provisional": False,
     }
 
 
@@ -286,7 +286,7 @@ def get_resolution_time_samples(
 
 
 def get_leakage_zone_ranking(
-    use_zone_group: bool = True,
+    use_zone_group: bool = False,
     db_path: Path | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -349,7 +349,7 @@ def get_leakage_zone_ranking(
 
 
 def get_leakage_monthly_zone_trend(
-    use_zone_group: bool = True,
+    use_zone_group: bool = False,
     db_path: Path | None = None,
     start_date: str | None = None,
     end_date: str | None = None,

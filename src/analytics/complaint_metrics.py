@@ -363,3 +363,90 @@ def get_hourly_registration_pattern(
             """,
             params,
         ).df()
+
+
+def _build_tanker_where_clause(
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> tuple[str, list[Any]]:
+    """Build parameterized SQL WHERE clause for `fact_tanker_requests` queries."""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    clauses: list[str] = ["1 = 1"]
+    params: list[Any] = []
+    if zones:
+        placeholders = ", ".join(["?"] * len(zones))
+        clauses.append(f"{zone_col} IN ({placeholders})")
+        params.extend(zones)
+    if reporting_months:
+        placeholders = ", ".join(["?"] * len(reporting_months))
+        clauses.append(f"reporting_month IN ({placeholders})")
+        params.extend(reporting_months)
+    return " AND ".join(clauses), params
+
+
+def get_tanker_requests_by_zone(
+    db_path: Path | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> pd.DataFrame:
+    """Return Mr. Parmar's separate count of non-complaint tanker requests by zone."""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = _build_tanker_where_clause(
+        zones=zones,
+        reporting_months=reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                {zone_col} AS zone,
+                COUNT(*)::INTEGER AS tanker_requests,
+                COUNT(DISTINCT reporting_month)::INTEGER AS months_reported,
+                ROUND(100.0 * COUNT(*) / NULLIF(SUM(COUNT(*)) OVER (), 0), 1) AS share_pct
+            FROM fact_tanker_requests
+            WHERE {where_sql}
+            GROUP BY {zone_col}
+            ORDER BY tanker_requests DESC, zone
+            """,
+            params,
+        ).df()
+
+
+def get_tanker_request_summary(
+    db_path: Path | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> dict[str, int]:
+    """Return overall summary counts of excluded non-complaint tanker requests."""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = _build_tanker_where_clause(
+        zones=zones,
+        reporting_months=reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        row = conn.execute(
+            f"""
+            SELECT
+                COUNT(*)::INTEGER AS total_tanker_requests,
+                COUNT(DISTINCT {zone_col})::INTEGER AS zones_with_tankers,
+                COUNT(*) FILTER (WHERE zone_name = 'UNALLOCATED')::INTEGER
+                    AS unallocated_tanker_requests,
+                COUNT(DISTINCT reporting_month)::INTEGER AS months_with_tankers
+            FROM fact_tanker_requests
+            WHERE {where_sql}
+            """,
+            params,
+        ).fetchone()
+    return {
+        "total_tanker_requests": int(row[0] or 0),
+        "zones_with_tankers": int(row[1] or 0),
+        "unallocated_tanker_requests": int(row[2] or 0),
+        "months_with_tankers": int(row[3] or 0),
+    }

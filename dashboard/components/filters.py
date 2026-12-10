@@ -10,7 +10,9 @@ from typing import Any
 
 import streamlit as st
 from src.analytics.complaint_metrics import get_filter_options
-from src.database.connection import duckdb_connection
+
+from dashboard.components.data_cache import check_warehouse_ready_cached, run_cached_query
+from dashboard.components.styles import THEME_OPTIONS
 
 ALL_PAGES: list[str] = [
     "1. Executive Overview",
@@ -49,24 +51,8 @@ class DashboardFilters:
 
 
 def is_warehouse_ready(db_path: Path) -> tuple[bool, str]:
-    """Verify the DuckDB file exists and contains `fact_complaints`."""
-    if not db_path.is_file():
-        return (
-            False,
-            f"DuckDB warehouse not found at `{db_path}`. Run `python run_pipeline.py --all` first.",
-        )
-    try:
-        with duckdb_connection(db_path=db_path, read_only=True) as conn:
-            row = conn.execute("SELECT COUNT(*) FROM fact_complaints").fetchone()
-            count = int(row[0] or 0) if row else 0
-            if count == 0:
-                return (
-                    False,
-                    "Warehouse table `fact_complaints` is empty. Run `python run_pipeline.py --all`.",
-                )
-    except Exception as exc:
-        return False, f"Warehouse inspection failed: {exc}"
-    return True, ""
+    """Verify the DuckDB file exists and contains `fact_complaints` (mtime-cached)."""
+    return check_warehouse_ready_cached(db_path)
 
 
 def _map_zone_selection_for_rollup(
@@ -95,7 +81,7 @@ def render_sidebar_filters(db_path: Path) -> tuple[str, DashboardFilters, dict[s
     Returns:
         `(selected_page, filters, raw_options)`
     """
-    base_options = get_filter_options(db_path=db_path, use_zone_group=False)
+    base_options = run_cached_query(get_filter_options, db_path=db_path, use_zone_group=False)
     min_d = base_options["min_date"]
     max_d = base_options["max_date"]
     if hasattr(min_d, "date"):
@@ -143,7 +129,7 @@ def render_sidebar_filters(db_path: Path) -> tuple[str, DashboardFilters, dict[s
         )
 
         options = (
-            get_filter_options(db_path=db_path, use_zone_group=True)
+            run_cached_query(get_filter_options, db_path=db_path, use_zone_group=True)
             if use_zone_group
             else base_options
         )
@@ -194,6 +180,15 @@ def render_sidebar_filters(db_path: Path) -> tuple[str, DashboardFilters, dict[s
             options=options["zones"],
             placeholder="All zones",
             key="cp_zones",
+        )
+
+        st.divider()
+        st.selectbox(
+            "Appearance (Light / Dark)",
+            options=list(THEME_OPTIONS),
+            index=0,
+            key="cp_theme_mode",
+            help="Auto syncs with Streamlit's Light/Dark theme automatically; or choose Light/Dark directly.",
         )
 
     filters = DashboardFilters(

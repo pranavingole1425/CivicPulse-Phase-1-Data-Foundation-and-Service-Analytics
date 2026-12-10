@@ -53,6 +53,7 @@ data/warehouse/*
 !data/processed/validated_complaints.parquet
 !data/processed/fact_complaints.parquet
 !data/processed/fact_incidents.parquet
+!data/processed/fact_tanker_requests.parquet
 
 # Logs (may contain sensitive operational or diagnostic details)
 logs/*

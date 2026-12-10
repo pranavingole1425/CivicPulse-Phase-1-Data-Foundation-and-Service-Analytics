@@ -42,6 +42,27 @@ def test_working_hours_and_holiday_exclusion() -> None:
     due_24x7 = compute_sla_due_timestamp(datetime(2026, 1, 10, 20, 0), 12.0, "24X7")
     assert due_24x7 == datetime(2026, 1, 11, 8, 0)
 
+    # Multi-week O(1) working-hours equivalence check with holidays
+    from datetime import time, timedelta
+
+    multi_holidays = frozenset({date(2026, 1, 14), date(2026, 1, 26)})
+    multi_start = datetime(2026, 1, 5, 11, 15)
+    multi_end = datetime(2026, 2, 2, 16, 45)
+    ref_seconds = 0.0
+    cur = multi_start.date()
+    while cur <= multi_end.date():
+        if cur.weekday() < 6 and cur not in multi_holidays:
+            s = max(multi_start, datetime.combine(cur, time(10, 0)))
+            e = min(multi_end, datetime.combine(cur, time(17, 30)))
+            if e > s:
+                ref_seconds += (e - s).total_seconds()
+        cur += timedelta(days=1)
+    assert calculate_working_hours(
+        multi_start, multi_end, holidays=multi_holidays
+    ) == pytest.approx(ref_seconds / 3600.0)
+    due_multi = compute_sla_due_timestamp(datetime(2026, 1, 5, 11, 15), 96.0, "WORKING")
+    assert calculate_working_hours(datetime(2026, 1, 5, 11, 15), due_multi) == pytest.approx(96.0)
+
 
 @pytest.mark.unit
 def test_sla_configurable_clock_stop_and_sql_kpi_reproducibility(tmp_path: Path) -> None:
@@ -178,6 +199,135 @@ def test_all_sla_clock_stop_rules() -> None:
 
 
 @pytest.mark.unit
+def test_client_resolved_timestamp_and_april_boundary(tmp_path: Path) -> None:
+    """Verify March CLOSE_DT-3d, April RESOLVED_DT, boundary, and no CLOSE_DT fallback."""
+    from src.transformation.transform import (
+        compute_resolved_timestamp,
+        resolve_applicable_sla_target,
+    )
+
+    # 1. March 2026 complaint -> CLOSE_DT - 3 calendar days
+    mar_reg = datetime(2026, 3, 15, 10, 0)
+    mar_close = datetime(2026, 3, 19, 14, 30)
+    assert compute_resolved_timestamp(mar_reg, mar_close, None) == datetime(2026, 3, 16, 14, 30)
+
+    # 2. Boundary just before 2026-04-01 00:00:00 -> still uses CLOSE_DT - 3 days
+    b_pre = datetime(2026, 3, 31, 23, 59, 59)
+    b_pre_close = datetime(2026, 4, 4, 10, 0)
+    assert compute_resolved_timestamp(b_pre, b_pre_close, None) == datetime(2026, 4, 1, 10, 0)
+
+    # 3. Boundary at 2026-04-01 00:00:00 -> uses RESOLVED_DT
+    b_apr = datetime(2026, 4, 1, 0, 0, 0)
+    b_apr_close = datetime(2026, 4, 5, 10, 0)
+    b_apr_res = datetime(2026, 4, 2, 11, 15)
+    assert compute_resolved_timestamp(b_apr, b_apr_close, b_apr_res) == b_apr_res
+
+    # 4. Missing RESOLVED_DT on/after 2026-04-01 -> stays None (never falls back to CLOSE_DT)
+    assert compute_resolved_timestamp(b_apr, b_apr_close, None) is None
+
+    # 5. Historical Leakage SLA selection by registration date (48h < Apr 1; 24h >= Apr 1)
+    tmap = {"LEAKAGE": (24, "WORKING"), "NO WATER": (12, "24X7")}
+    assert resolve_applicable_sla_target("LEAKAGE", b_pre, tmap) == (48, "WORKING")
+    assert resolve_applicable_sla_target("LEAKAGE", b_apr, tmap) == (24, "WORKING")
+    assert resolve_applicable_sla_target("NO WATER", b_pre, tmap) == (12, "24X7")
+
+    # End-to-end transform verification across boundary and missing post-Apr RESOLVED_DT
+    raw_dir = tmp_path / "data" / "raw"
+    raw_dir.mkdir(parents=True)
+    targets = raw_dir / "KJSL_complaints_targets.csv"
+    targets.write_text(
+        "COMP_TYPE,TIME_ALLOWED_HRS,CLOCK\nLEAKAGE,24,WORKING\nNO WATER,12,24X7\n",
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        [
+            # Pre-April Leakage: reg 2026-03-31 10:00, close 2026-04-07 10:00 -> resolved 2026-04-04 10:00
+            # Elapsed working hours = 30.0h -> WITHIN 48h historical SLA!
+            {
+                "COMP_NO": "TS_MAR",
+                "REG_DT": "31-03-2026 10:00",
+                "CLOSE_DT": "07-04-2026 10:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "U1",
+                "MOBILE": "9000000021",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "",
+            },
+            # Post-April Leakage: reg 2026-04-01 10:00, resolved 2026-04-06 10:00 -> 30.0h -> LATE for 24h!
+            {
+                "COMP_NO": "TS_APR",
+                "REG_DT": "01-04-2026 10:00",
+                "CLOSE_DT": "09-04-2026 10:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "U2",
+                "MOBILE": "9000000022",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "06-04-2026 10:00",
+            },
+            # Post-April Leakage with missing RESOLVED_DT -> must NOT substitute CLOSE_DT
+            {
+                "COMP_NO": "TS_APR_MISS",
+                "REG_DT": "02-04-2026 10:00",
+                "CLOSE_DT": "05-04-2026 12:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "CALL",
+                "CONSUMER": "U3",
+                "MOBILE": "9000000023",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "",
+            },
+        ]
+    ).to_csv(raw_dir / "KJSL_complaints_2026_04.csv", index=False)
+
+    cfg = Settings(
+        app_env="testing",
+        duckdb_path=tmp_path / "warehouse" / "ts.duckdb",
+        data_raw_dir=raw_dir,
+        data_staging_dir=tmp_path / "data" / "staging",
+        data_validated_dir=tmp_path / "data" / "validated",
+        data_rejected_dir=tmp_path / "data" / "rejected",
+        data_processed_dir=tmp_path / "data" / "processed",
+        parquet_dir=tmp_path / "data" / "processed",
+        targets_file=targets,
+        log_dir=tmp_path / "logs",
+        app_log_file=tmp_path / "logs" / "app.log",
+        ingestion_log_dir=tmp_path / "logs" / "ingestion",
+        reports_dir=tmp_path / "reports",
+        snapshots_dir=tmp_path / "reports" / "snapshots",
+        as_of_timestamp="2026-05-01 00:00:00",
+    )
+    ingest_all_months(settings=cfg)
+    fact_c, _ = transform_complaints(settings=cfg)
+    by_id = fact_c.set_index("comp_no")
+
+    assert int(by_id.loc["TS_MAR", "time_allowed_hrs"]) == 48
+    assert pd.Timestamp(by_id.loc["TS_MAR", "sla_stop_dt"]).to_pydatetime() == datetime(
+        2026, 4, 4, 10, 0
+    )
+    assert bool(by_id.loc["TS_MAR", "is_resolved"]) is True
+    assert bool(by_id.loc["TS_MAR", "is_within_sla"]) is True
+
+    assert int(by_id.loc["TS_APR", "time_allowed_hrs"]) == 24
+    assert pd.Timestamp(by_id.loc["TS_APR", "sla_stop_dt"]).to_pydatetime() == datetime(
+        2026, 4, 6, 10, 0
+    )
+    assert bool(by_id.loc["TS_APR", "is_resolved"]) is True
+    assert bool(by_id.loc["TS_APR", "is_within_sla"]) is False
+
+    assert int(by_id.loc["TS_APR_MISS", "time_allowed_hrs"]) == 24
+    assert pd.isna(by_id.loc["TS_APR_MISS", "sla_stop_dt"])
+    assert bool(by_id.loc["TS_APR_MISS", "is_resolved"]) is False
+
+
+@pytest.mark.unit
 def test_backlog_ageing_buckets_oldest_first_and_daily_accounting(tmp_path: Path) -> None:
     """Verify all 5 ageing buckets, oldest-first overdue list, and daily backlog balance."""
     from src.analytics.backlog_metrics import (
@@ -273,7 +423,7 @@ def test_backlog_ageing_buckets_oldest_first_and_daily_accounting(tmp_path: Path
                 "CONSUMER": "A6",
                 "MOBILE": "9000000006",
                 "LOCALITY": "Rishi Nagar",
-                "RESOLVED_DT": "",
+                "RESOLVED_DT": "06-05-2026 10:00",
             },
         ]
     ).to_csv(raw_dir / "KJSL_complaints_2026_05.csv", index=False)

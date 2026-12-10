@@ -60,7 +60,7 @@ def main() -> None:
     render_app_header(selected_page)
 
     if selected_page == "1. Executive Overview":
-        executive_overview.render(db_path=db_path, filters=filters)
+        executive_overview.render(db_path=db_path, filters=filters, settings=settings)
     elif selected_page == "2. Zone Performance":
         zone_performance.render(db_path=db_path, filters=filters)
     elif selected_page == "3. Complaint Analysis":

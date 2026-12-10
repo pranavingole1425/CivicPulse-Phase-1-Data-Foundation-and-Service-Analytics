@@ -18,8 +18,14 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
 
 _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 _VALID_ENVS = {"development", "testing", "staging", "production"}
-_VALID_SLA_CLOCK_STOPS = {"close_dt", "resolved_dt", "resolved_dt_if_valid_else_close_dt"}
-_VALID_INCIDENT_RES_RULES = {"last_resolved", "first_resolved"}
+_VALID_SLA_CLOCK_STOPS = {
+    "resolved_dt_client",
+    "close_dt",
+    "resolved_dt",
+    "resolved_dt_if_valid_else_close_dt",
+}
+_VALID_INCIDENT_RES_RULES = {"threshold_90_pct", "last_resolved", "first_resolved"}
+_VALID_CLOCK_TYPES = {"24X7", "WORKING"}
 
 
 def _resolve_path(raw_path: str | Path, base_dir: Path = PROJECT_ROOT) -> Path:
@@ -67,10 +73,12 @@ class Settings(BaseModel):
     snapshots_dir: Path = Field(default=PROJECT_ROOT / "reports" / "regulatory" / "snapshots")
     streamlit_server_port: int = Field(default=8501, ge=1, le=65535)
 
-    # Configurable business rules isolating BRD Open Points (Section 15)
-    sla_clock_stop: str = Field(default="close_dt")
+    # Configurable business rules aligned with confirmed client clarifications & pending items
+    sla_clock_stop: str = Field(default="resolved_dt_client")
     incident_window_hours: float = Field(default=6.0, gt=0.0)
-    incident_resolution_rule: str = Field(default="last_resolved")
+    incident_resolution_rule: str = Field(default="threshold_90_pct")
+    incident_resolution_threshold: float = Field(default=0.90, gt=0.0, le=1.0)
+    contaminated_water_clock: str = Field(default="24X7")
     include_tanker_requests: bool = Field(default=False)
     normalize_september_utc_offset: bool = Field(default=True)
     rollup_zone7_subzones: bool = Field(default=False)
@@ -113,6 +121,17 @@ class Settings(BaseModel):
         if normalized not in _VALID_INCIDENT_RES_RULES:
             raise ValueError(
                 f"INCIDENT_RESOLUTION_RULE must be one of {sorted(_VALID_INCIDENT_RES_RULES)}, "
+                f"got '{value}'."
+            )
+        return normalized
+
+    @field_validator("contaminated_water_clock")
+    @classmethod
+    def _validate_contaminated_water_clock(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in _VALID_CLOCK_TYPES:
+            raise ValueError(
+                f"CONTAMINATED_WATER_CLOCK must be one of {sorted(_VALID_CLOCK_TYPES)}, "
                 f"got '{value}'."
             )
         return normalized
@@ -180,9 +199,13 @@ def load_settings(env_file: Path | str | None = None) -> Settings:
         reports_dir=_env_path("REPORTS_DIR", "reports"),
         snapshots_dir=_env_path("SNAPSHOTS_DIR", "reports/regulatory/snapshots"),
         streamlit_server_port=int(port_raw),
-        sla_clock_stop=os.getenv("SLA_CLOCK_STOP", "close_dt"),
+        sla_clock_stop=os.getenv("SLA_CLOCK_STOP", "resolved_dt_client"),
         incident_window_hours=float(window_raw),
-        incident_resolution_rule=os.getenv("INCIDENT_RESOLUTION_RULE", "last_resolved"),
+        incident_resolution_rule=os.getenv("INCIDENT_RESOLUTION_RULE", "threshold_90_pct"),
+        incident_resolution_threshold=float(
+            os.getenv("INCIDENT_RESOLUTION_THRESHOLD", "0.90").strip() or "0.90"
+        ),
+        contaminated_water_clock=os.getenv("CONTAMINATED_WATER_CLOCK", "24X7"),
         include_tanker_requests=_parse_bool(os.getenv("INCLUDE_TANKER_REQUESTS", "false"), False),
         normalize_september_utc_offset=_parse_bool(
             os.getenv("NORMALIZE_SEPTEMBER_UTC_OFFSET", "true"), True

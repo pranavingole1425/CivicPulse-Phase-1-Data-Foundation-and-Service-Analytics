@@ -18,17 +18,19 @@ from src.analytics.backlog_metrics import (
 from src.analytics.complaint_metrics import get_complaint_kpis
 
 from dashboard.components import (
-    BLUE_PALETTE,
     DashboardFilters,
     apply_blue_theme,
+    get_theme_palette,
     render_info_banner,
     render_kpi_cards,
+    run_cached_query,
 )
 
 
 def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
     """Render mobile-friendly zone-restricted overdue view (overdue list first)."""
     st.subheader("Mobile Zone Engineer View")
+    pal = get_theme_palette()
 
     render_info_banner(
         "Operational View Filter Notice: This mobile view restricts all tables and charts to the "
@@ -76,10 +78,11 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
 
     # 1. OLDEST OVERDUE COMPLAINTS LIST FIRST (before KPIs or charts, for mobile field engineers)
     st.markdown(f"#### Overdue Complaints for {selected_zone} (Oldest First)")
-    overdue_df = get_overdue_complaints(
+    overdue_df = run_cached_query(
+        get_overdue_complaints,
+        db_path=db_path,
         zone_filter=selected_zone,
         limit=250,
-        db_path=db_path,
         start_date=start_date,
         end_date=end_date,
         categories=categories,
@@ -126,7 +129,8 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
         )
 
     # 2. Zone-scoped KPIs & chart AFTER the actionable overdue list
-    comp_kpis = get_complaint_kpis(
+    comp_kpis = run_cached_query(
+        get_complaint_kpis,
         db_path=db_path,
         start_date=start_date,
         end_date=end_date,
@@ -135,7 +139,8 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
         reporting_months=reporting_months,
         use_zone_group=use_zone_group,
     )
-    backlog_kpis = get_backlog_kpis(
+    backlog_kpis = run_cached_query(
+        get_backlog_kpis,
         db_path=db_path,
         start_date=start_date,
         end_date=end_date,
@@ -158,7 +163,8 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
         ]
     )
 
-    ageing_df = get_ageing_breakdown(
+    ageing_df = run_cached_query(
+        get_ageing_breakdown,
         db_path=db_path,
         start_date=start_date,
         end_date=end_date,
@@ -173,7 +179,7 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
             x="ageing_bucket",
             y="overdue_complaints",
             color="ageing_bucket",
-            color_discrete_sequence=BLUE_PALETTE,
+            color_discrete_sequence=pal["palette"],
             labels={"ageing_bucket": "Ageing Bucket", "overdue_complaints": "Overdue Complaints"},
         )
         apply_blue_theme(
@@ -182,4 +188,4 @@ def render(db_path: Path, zones: list[str], filters: DashboardFilters) -> None:
             height=300,
             show_legend=False,
         )
-        st.plotly_chart(fig_age, width="stretch")
+        st.plotly_chart(fig_age, width="stretch", theme=None)

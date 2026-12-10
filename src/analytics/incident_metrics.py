@@ -10,21 +10,27 @@ Implements the client incident rule (BRD R15 / R16 / R17):
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import math
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 from src.database.connection import duckdb_connection
+from src.transformation.sla_calculator import evaluate_sla_outcome
 from src.utils.config import Settings, get_settings
 
 
 def assign_incidents(
     complaints_df: pd.DataFrame,
     window_hours: float = 6.0,
-    resolution_rule: str = "last_resolved",
+    resolution_rule: str = "threshold_90_pct",
     as_of_ts: datetime | None = None,
+    resolution_threshold: float = 0.90,
+    work_start: time = time(10, 0),
+    work_end: time = time(17, 30),
+    holidays: frozenset[date] = frozenset(),
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Assign `incident_id` to complaints and construct `fact_incidents` DataFrame.
 
@@ -34,8 +40,12 @@ def assign_incidents(
             `time_allowed_hrs`, `clock_type`, `sla_resolution_hours`, `is_resolved`,
             and `is_within_sla`.
         window_hours: Maximum elapsed hours from the first complaint in a group.
-        resolution_rule: `"last_resolved"` or `"first_resolved"`.
+        resolution_rule: `"threshold_90_pct"` (default), `"last_resolved"`, or `"first_resolved"`.
         as_of_ts: Reference timestamp for unresolved incident duration/overdue flags.
+        resolution_threshold: Resolution fraction for `threshold_90_pct` (default `0.90`).
+        work_start: Working clock daily start time (`10:00`).
+        work_end: Working clock daily end time (`17:30`).
+        holidays: Public holiday dates excluded from working hours.
 
     Returns:
         `(complaints_with_incidents_df, fact_incidents_df)`
@@ -52,12 +62,15 @@ def assign_incidents(
                 "first_reg_dt",
                 "last_reg_dt",
                 "complaint_count",
+                "required_resolved_count",
                 "resolved_complaint_count",
                 "pending_complaint_count",
+                "resolved_pct",
                 "is_burst_main",
                 "incident_status",
                 "incident_stop_dt",
                 "duration_hours",
+                "raw_elapsed_hours",
                 "time_allowed_hrs",
                 "clock_type",
                 "is_within_sla",
@@ -124,19 +137,28 @@ def assign_incidents(
         resolved_rows = [r for r in rows_in_cluster if bool(r.is_resolved)]
         resolved_count = len(resolved_rows)
         pending_count = total_count - resolved_count
+        resolved_pct = round((resolved_count / total_count) * 100.0, 1) if total_count > 0 else 0.0
 
-        stop_candidates = [
+        stop_candidates = sorted(
             pd.Timestamp(r.sla_stop_dt).to_pydatetime()
             for r in resolved_rows
             if pd.notna(r.sla_stop_dt)
-        ]
+        )
 
         if resolution_rule == "first_resolved":
-            is_inc_resolved = resolved_count > 0
-            inc_stop_dt = min(stop_candidates) if (is_inc_resolved and stop_candidates) else None
+            required_resolved_count = 1
+        elif resolution_rule == "last_resolved":
+            required_resolved_count = total_count
+        elif resolution_rule == "threshold_90_pct":
+            required_resolved_count = max(1, math.ceil(resolution_threshold * total_count))
         else:
-            is_inc_resolved = pending_count == 0 and resolved_count > 0
-            inc_stop_dt = max(stop_candidates) if (is_inc_resolved and stop_candidates) else None
+            raise ValueError(f"Unsupported incident resolution_rule: {resolution_rule!r}")
+
+        is_inc_resolved = (
+            resolved_count >= required_resolved_count
+            and len(stop_candidates) >= required_resolved_count
+        )
+        inc_stop_dt = stop_candidates[required_resolved_count - 1] if is_inc_resolved else None
 
         target_hrs = (
             float(first_row.time_allowed_hrs) if pd.notna(first_row.time_allowed_hrs) else None
@@ -144,21 +166,18 @@ def assign_incidents(
         clock_type = str(first_row.clock_type) if pd.notna(first_row.clock_type) else "NONE"
 
         if is_inc_resolved and inc_stop_dt is not None:
-            duration_hrs = max(0.0, (inc_stop_dt - first_reg).total_seconds() / 3600.0)
-            valid_slas = [
-                float(r.sla_resolution_hours)
-                for r in resolved_rows
-                if pd.notna(r.sla_resolution_hours)
-            ]
-            if valid_slas:
-                sla_hrs = (
-                    min(valid_slas) if resolution_rule == "first_resolved" else max(valid_slas)
-                )
-            else:
-                sla_hrs = duration_hrs
+            sla_hrs_opt, raw_hrs_opt, is_within, is_late = evaluate_sla_outcome(
+                start_dt=first_reg,
+                stop_dt=inc_stop_dt,
+                time_allowed_hrs=target_hrs,
+                clock_type=clock_type,
+                work_start=work_start,
+                work_end=work_end,
+                holidays=holidays,
+            )
+            duration_hrs = float(raw_hrs_opt if raw_hrs_opt is not None else 0.0)
+            sla_hrs = float(sla_hrs_opt if sla_hrs_opt is not None else max(0.0, duration_hrs))
             inc_status = "RESOLVED"
-            is_within = (sla_hrs <= target_hrs) if target_hrs is not None else None
-            is_late = (sla_hrs > target_hrs) if target_hrs is not None else None
             is_overdue = False
         else:
             duration_hrs = max(0.0, (ref_ts - first_reg).total_seconds() / 3600.0)
@@ -179,8 +198,10 @@ def assign_incidents(
                 "first_reg_dt": first_reg,
                 "last_reg_dt": last_reg,
                 "complaint_count": total_count,
+                "required_resolved_count": required_resolved_count,
                 "resolved_complaint_count": resolved_count,
                 "pending_complaint_count": pending_count,
+                "resolved_pct": resolved_pct,
                 "is_burst_main": total_count >= 2,
                 "incident_status": inc_status,
                 "incident_stop_dt": inc_stop_dt,
@@ -405,4 +426,68 @@ def get_multi_complaint_incidents(
             LIMIT ?
             """,
             [*params, *extra_params, limit],
+        ).df()
+
+
+def get_leakage_incident_ranking(
+    use_zone_group: bool = False,
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+) -> pd.DataFrame:
+    """Return zone-wise incident-level leakage SLA ranking (90% resolution threshold)."""
+    del categories  # Scoped strictly to LEAKAGE incidents
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        ["LEAKAGE"],
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                ROW_NUMBER() OVER (
+                    ORDER BY
+                        COUNT(*) FILTER (WHERE is_late IS TRUE) DESC,
+                        ROUND(
+                            100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
+                            / NULLIF(COUNT(*) FILTER (WHERE is_within_sla IS NOT NULL), 0),
+                            1
+                        ) ASC,
+                        {zone_col}
+                )::INTEGER AS miss_rank,
+                {zone_col} AS zone,
+                COUNT(*)::INTEGER AS total_leakage_incidents,
+                COUNT(*) FILTER (WHERE incident_status = 'RESOLVED')::INTEGER
+                    AS resolved_incidents,
+                COUNT(*) FILTER (WHERE is_within_sla IS TRUE)::INTEGER
+                    AS within_sla_incidents,
+                COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_leakage_incidents,
+                COUNT(*) FILTER (WHERE incident_status = 'OPEN')::INTEGER AS open_incidents,
+                ROUND(
+                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
+                    / NULLIF(COUNT(*) FILTER (WHERE is_within_sla IS NOT NULL), 0),
+                    1
+                ) AS incident_leakage_sla_pct,
+                ROUND(MEDIAN(duration_hours) FILTER (WHERE incident_status = 'RESOLVED'), 2)
+                    AS median_working_hrs,
+                ROUND(
+                    QUANTILE_CONT(duration_hours, 0.90)
+                        FILTER (WHERE incident_status = 'RESOLVED'),
+                    2
+                ) AS p90_working_hrs
+            FROM fact_incidents
+            WHERE {where_sql}
+            GROUP BY {zone_col}
+            ORDER BY late_leakage_incidents DESC, incident_leakage_sla_pct ASC, zone
+            """,
+            params,
         ).df()

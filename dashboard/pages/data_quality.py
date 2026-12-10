@@ -14,19 +14,21 @@ from src.analytics.quality_metrics import (
 )
 
 from dashboard.components import (
-    BLUE_PALETTE,
     DashboardFilters,
     apply_blue_theme,
+    get_theme_palette,
     render_info_banner,
     render_kpi_cards,
+    run_cached_query,
 )
 
 
 def render(db_path: Path, filters: DashboardFilters) -> None:
     """Render ingestion reconciliation, rejection reason codes, anomalies, and run history."""
     st.subheader("Data Quality & Ingestion Audit")
+    pal = get_theme_palette()
 
-    available_months = get_filter_options(db_path=db_path)["reporting_months"]
+    available_months = run_cached_query(get_filter_options, db_path=db_path)["reporting_months"]
     default_months = [m for m in (filters.reporting_months or []) if m in available_months]
     selected_months = st.multiselect(
         "Filter Audit by Reporting Month(s)",
@@ -37,9 +39,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
     )
     active_months = selected_months or None
 
-    dq = get_data_quality_kpis(db_path=db_path, reporting_months=active_months)
-    rej_df = get_rejection_breakdown(db_path=db_path, reporting_months=active_months)
-    hist_df = get_monthly_loading_history(db_path=db_path, reporting_months=active_months)
+    dq = run_cached_query(get_data_quality_kpis, db_path=db_path, reporting_months=active_months)
+    rej_df = run_cached_query(
+        get_rejection_breakdown, db_path=db_path, reporting_months=active_months
+    )
+    hist_df = run_cached_query(
+        get_monthly_loading_history, db_path=db_path, reporting_months=active_months
+    )
 
     reconciled = dq["total_rows_read"] == (dq["total_rows_loaded"] + dq["total_rows_rejected"])
     render_info_banner(
@@ -93,7 +99,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 orientation="h",
                 text="rejected_rows",
                 color="reason_code",
-                color_discrete_sequence=BLUE_PALETTE,
+                color_discrete_sequence=pal["palette"],
                 labels={"rejected_rows": "Rejected Rows", "reason_code": "Reason Code"},
             )
             fig_rej.update_traces(texttemplate="%{text:,}", textposition="outside")
@@ -101,7 +107,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             apply_blue_theme(
                 fig_rej, "Validation Failures & Exclusions by Reason Code", show_legend=False
             )
-            st.plotly_chart(fig_rej, width="stretch")
+            st.plotly_chart(fig_rej, width="stretch", theme=None)
 
     with col2:
         st.markdown("##### Rejection Summary by Reason Code")
@@ -122,14 +128,16 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 },
             )
 
-        st.markdown("##### Observed Dataset Anomalies Retained for Audit")
+        st.markdown("##### Observed Dataset Anomalies & Pending Sign-Offs")
         st.write(
             f"- **RESOLVED_DT < REG_DT anomalies:** {dq['resolved_before_reg_anomalies']:,} "
-            "rows (DEC-01: provisional clock uses `close_dt`).\n"
-            "- **September 2026 UTC-offset shift:** "
-            f"{dq['tz_adjusted_complaints']:,} rows normalized (+05:30 IST, DEC-06).\n"
+            "rows under confirmed `CLOSE_DT - 3d` / `RESOLVED_DT` rule.\n"
+            "- **September 2026 UTC-offset shift (Confirmed):** "
+            f"{dq['tz_adjusted_complaints']:,} rows normalized (`+05:30` IST).\n"
             f"- **Blank ZONE retained as UNALLOCATED:** {dq['unallocated_zone_complaints']:,} "
-            "rows (BRD Rule 5 / DEC-04)."
+            "rows (BRD Rule 5; **Pending Sunita Joshi**).\n"
+            "- **Remaining Pending Items (Sunita Joshi):** Holiday list, "
+            "`CONTAMINATED WATER` clock, and written duplicates/exclusions sign-off."
         )
 
     st.markdown("#### Monthly Loading & Ingestion Run History")

@@ -14,28 +14,30 @@ from src.analytics.complaint_metrics import (
     get_monthly_complaint_trend,
     get_source_distribution,
     get_status_distribution,
+    get_tanker_request_summary,
+    get_tanker_requests_by_zone,
     get_top_localities,
 )
 from src.analytics.sla_metrics import get_sla_by_zone
 
 from dashboard.components import (
-    BLUE_PALETTE,
-    PRIMARY_BLUE,
-    PRIMARY_NAVY,
     DashboardFilters,
     apply_blue_theme,
+    get_theme_palette,
     render_active_filter_bar,
     render_kpi_cards,
+    run_cached_query,
 )
 
 
 def render(db_path: Path, filters: DashboardFilters) -> None:
     """Render category, monthly, source/channel, zone, locality, and hourly distributions."""
-    st.subheader("Complaint Analysis")
+    st.subheader("Complaint Analysis (Complaint Level)")
     render_active_filter_bar(filters)
     q = filters.as_query_kwargs()
+    pal = get_theme_palette()
 
-    kpis = get_complaint_kpis(db_path=db_path, **q)
+    kpis = run_cached_query(get_complaint_kpis, db_path=db_path, **q)
     render_kpi_cards(
         [
             {"label": "Total Complaints", "value": f"{kpis['total_complaints']:,}"},
@@ -54,13 +56,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         st.info("No complaints match the current filter selection.")
         return
 
-    cat_df = get_category_distribution(db_path=db_path, **q)
-    monthly_df = get_monthly_complaint_trend(db_path=db_path, **q)
-    source_df = get_source_distribution(db_path=db_path, **q)
-    status_df = get_status_distribution(db_path=db_path, **q)
-    zone_df = get_sla_by_zone(db_path=db_path, **q)
-    hourly_df = get_hourly_registration_pattern(db_path=db_path, **q)
-    localities_df = get_top_localities(limit=15, db_path=db_path, **q)
+    cat_df = run_cached_query(get_category_distribution, db_path=db_path, **q)
+    monthly_df = run_cached_query(get_monthly_complaint_trend, db_path=db_path, **q)
+    source_df = run_cached_query(get_source_distribution, db_path=db_path, **q)
+    status_df = run_cached_query(get_status_distribution, db_path=db_path, **q)
+    zone_df = run_cached_query(get_sla_by_zone, db_path=db_path, **q)
+    hourly_df = run_cached_query(get_hourly_registration_pattern, db_path=db_path, **q)
+    localities_df = run_cached_query(get_top_localities, db_path=db_path, limit=15, **q)
 
     col1, col2 = st.columns(2)
     with col1:
@@ -70,7 +72,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 x=cat_df["category"],
                 y=cat_df["resolved_complaints"],
                 name="Resolved",
-                marker_color=PRIMARY_BLUE,
+                marker_color=pal["blue"],
             )
         )
         fig_cat.add_trace(
@@ -78,14 +80,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 x=cat_df["category"],
                 y=cat_df["pending_complaints"],
                 name="Pending",
-                marker_color="#D97706",
+                marker_color=pal["warn"],
             )
         )
         fig_cat.update_layout(barmode="stack")
         apply_blue_theme(fig_cat, "Complaint Type Distribution (Resolved vs Pending)")
         fig_cat.update_xaxes(title_text="Category")
         fig_cat.update_yaxes(title_text="Complaints")
-        st.plotly_chart(fig_cat, width="stretch")
+        st.plotly_chart(fig_cat, width="stretch", theme=None)
 
     with col2:
         fig_month = go.Figure()
@@ -94,7 +96,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 x=monthly_df["reporting_month"],
                 y=monthly_df["registered"],
                 name="Registered",
-                marker_color=PRIMARY_NAVY,
+                marker_color=pal["navy"],
             )
         )
         fig_month.add_trace(
@@ -103,13 +105,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 y=monthly_df["overdue"],
                 name="Currently Overdue",
                 mode="lines+markers",
-                line=dict(color="#B91C1C", width=2),
+                line=dict(color=pal["alert"], width=2),
             )
         )
         apply_blue_theme(fig_month, "Monthly Complaint Trend")
         fig_month.update_xaxes(title_text="Reporting Month")
         fig_month.update_yaxes(title_text="Complaints")
-        st.plotly_chart(fig_month, width="stretch")
+        st.plotly_chart(fig_month, width="stretch", theme=None)
 
     col3, col4 = st.columns(2)
     with col3:
@@ -120,13 +122,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             orientation="h",
             text="share_pct",
             color="source",
-            color_discrete_sequence=BLUE_PALETTE,
+            color_discrete_sequence=pal["palette"],
             labels={"total_complaints": "Complaints", "source": "Intake Channel"},
         )
         fig_src.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
         fig_src.update_layout(yaxis=dict(categoryorder="total ascending"))
         apply_blue_theme(fig_src, "Intake Source / Channel Distribution", show_legend=False)
-        st.plotly_chart(fig_src, width="stretch")
+        st.plotly_chart(fig_src, width="stretch", theme=None)
 
     with col4:
         fig_stat = px.pie(
@@ -134,10 +136,10 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             names="status",
             values="total_complaints",
             hole=0.45,
-            color_discrete_sequence=BLUE_PALETTE,
+            color_discrete_sequence=pal["palette"],
         )
         apply_blue_theme(fig_stat, "Resolution Status Breakdown")
-        st.plotly_chart(fig_stat, width="stretch")
+        st.plotly_chart(fig_stat, width="stretch", theme=None)
 
     col5, col6 = st.columns(2)
     with col5:
@@ -147,13 +149,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             y="total_complaints",
             text="total_complaints",
             color="total_complaints",
-            color_continuous_scale=["#7CC0F7", "#1D6FA5", "#0B4F8A"],
+            color_continuous_scale=pal["volume_scale"],
             labels={"zone": "Zone", "total_complaints": "Total Complaints"},
         )
         fig_zone_vol.update_traces(texttemplate="%{text:,}", textposition="outside")
         apply_blue_theme(fig_zone_vol, "Zone-Wise Complaint Volume", height=360, show_legend=False)
         fig_zone_vol.update_layout(coloraxis_showscale=False)
-        st.plotly_chart(fig_zone_vol, width="stretch")
+        st.plotly_chart(fig_zone_vol, width="stretch", theme=None)
 
     with col6:
         if not hourly_df.empty:
@@ -161,7 +163,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 hourly_df,
                 x="reg_hour",
                 y="total_complaints",
-                color_discrete_sequence=[PRIMARY_BLUE],
+                color_discrete_sequence=[pal["blue"]],
                 labels={"reg_hour": "Hour of Day (IST)", "total_complaints": "Complaints"},
             )
             apply_blue_theme(
@@ -171,7 +173,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 show_legend=False,
             )
             fig_hr.update_xaxes(dtick=2)
-            st.plotly_chart(fig_hr, width="stretch")
+            st.plotly_chart(fig_hr, width="stretch", theme=None)
 
     if not localities_df.empty:
         st.markdown("#### Top 15 Localities by Complaint Volume (Zero PII)")
@@ -189,3 +191,57 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 "sla_compliance_pct": st.column_config.NumberColumn("SLA %", format="%.1f%%"),
             },
         )
+
+    tanker_df = run_cached_query(
+        get_tanker_requests_by_zone,
+        db_path=db_path,
+        zones=filters.zones,
+        reporting_months=filters.reporting_months,
+        use_zone_group=filters.use_zone_group,
+    )
+    tanker_summary = run_cached_query(
+        get_tanker_request_summary,
+        db_path=db_path,
+        zones=filters.zones,
+        reporting_months=filters.reporting_months,
+        use_zone_group=filters.use_zone_group,
+    )
+    if not tanker_df.empty:
+        st.markdown("#### Non-Complaint Service Requests: Tanker Requests by Zone (Mr. Parmar)")
+        st.caption(
+            f"Total Tanker Requests: {tanker_summary['total_tanker_requests']:,} across "
+            f"{tanker_summary['zones_with_tankers']} zones — strictly excluded from complaint "
+            "totals and SLA calculations per KJSL policy."
+        )
+        tc1, tc2 = st.columns([3, 2])
+        with tc1:
+            fig_tanker = px.bar(
+                tanker_df.sort_values("tanker_requests", ascending=True),
+                x="tanker_requests",
+                y="zone",
+                orientation="h",
+                text="tanker_requests",
+                color="tanker_requests",
+                color_continuous_scale=pal["volume_scale"],
+                labels={"tanker_requests": "Tanker Requests", "zone": "Zone"},
+            )
+            fig_tanker.update_traces(texttemplate="%{text:,}", textposition="outside")
+            apply_blue_theme(
+                fig_tanker, "Tanker Requests by Zone (Excluded from SLA)", show_legend=False
+            )
+            fig_tanker.update_layout(coloraxis_showscale=False)
+            st.plotly_chart(fig_tanker, width="stretch", theme=None)
+        with tc2:
+            st.dataframe(
+                tanker_df,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "zone": "Zone",
+                    "tanker_requests": st.column_config.NumberColumn(
+                        "Tanker Requests", format="%d"
+                    ),
+                    "months_reported": st.column_config.NumberColumn("Months", format="%d"),
+                    "share_pct": st.column_config.NumberColumn("Share %", format="%.1f%%"),
+                },
+            )

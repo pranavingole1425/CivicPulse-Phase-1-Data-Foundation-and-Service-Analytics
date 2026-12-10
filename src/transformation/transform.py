@@ -1,25 +1,39 @@
 """Transformation module for CivicPulse.
 
-Joins validated complaints with contract SLA targets, computes exact working-hours
-and 24x7 elapsed resolution times, calculates deterministic `sla_due_dt` timestamps,
-applies configurable Open Point rules, runs 6-hour incident grouping, and writes
-processed Parquet datasets ready for DuckDB warehouse creation.
+Joins validated complaints with contract SLA targets and historical rules:
+- Confirmed SLA clock stop (`resolved_dt_client`): `CLOSE_DT - 3 calendar days` before
+  2026-04-01; `RESOLVED_DT` directly from 2026-04-01 onwards (never substituting `CLOSE_DT`).
+- Confirmed historical Leakage SLA: 48h `WORKING` (< 2026-04-01) -> 24h `WORKING` (>= 2026-04-01).
+- Configurable `CONTAMINATED WATER` clock (default `24X7` pending Sunita Joshi confirmation).
+- Configurable 6-hour incident grouping with confirmed `>= 90%` resolution threshold.
+- Separate PII-free `fact_tanker_requests.parquet` output for Mr. Parmar's zone counts.
 """
 
 from __future__ import annotations
 
 import csv
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from pathlib import Path
 
 import pandas as pd
 
 from src.analytics.incident_metrics import assign_incidents
 from src.ingestion.load_data import load_targets
+from src.transformation.sla_calculator import (
+    calculate_working_hours,
+    compute_resolved_timestamp,
+    compute_sla_due_timestamp,
+    evaluate_sla_outcome,
+    parse_hhmm,
+    resolve_applicable_sla_target,
+)
 from src.utils.config import Settings, get_settings
 from src.utils.logger import get_logger
+from src.validation.validate_data import normalize_locality, normalize_zone
 
 logger = get_logger(__name__)
+
+_parse_hhmm = parse_hhmm
 
 
 def load_public_holidays(holidays_file: Path | None) -> frozenset[date]:
@@ -40,78 +54,15 @@ def load_public_holidays(holidays_file: Path | None) -> frozenset[date]:
     return frozenset(holidays)
 
 
-def _parse_hhmm(hhmm: str) -> time:
-    parts = hhmm.strip().split(":")
-    return time(int(parts[0]), int(parts[1]))
-
-
-def calculate_working_hours(
-    start_dt: datetime,
-    end_dt: datetime,
-    work_start: time = time(10, 0),
-    work_end: time = time(17, 30),
-    holidays: frozenset[date] = frozenset(),
-) -> float:
-    """Compute elapsed working hours between `start_dt` and `end_dt`.
-
-    Working schedule (BRD Rule 3): Monday–Saturday (`weekday() < 6`),
-    10:00 AM to 5:30 PM (7.5 hours/day), excluding supplied public holidays.
-    """
-    if end_dt <= start_dt:
-        return 0.0
-
-    total_seconds = 0.0
-    cur_date = start_dt.date()
-    end_date = end_dt.date()
-
-    while cur_date <= end_date:
-        if cur_date.weekday() < 6 and cur_date not in holidays:
-            day_start = datetime.combine(cur_date, work_start)
-            day_end = datetime.combine(cur_date, work_end)
-            overlap_start = max(start_dt, day_start)
-            overlap_end = min(end_dt, day_end)
-            if overlap_end > overlap_start:
-                total_seconds += (overlap_end - overlap_start).total_seconds()
-        cur_date += timedelta(days=1)
-
-    return total_seconds / 3600.0
-
-
-def compute_sla_due_timestamp(
-    reg_dt: datetime,
-    time_allowed_hrs: float,
-    clock_type: str,
-    work_start: time = time(10, 0),
-    work_end: time = time(17, 30),
-    holidays: frozenset[date] = frozenset(),
-) -> datetime:
-    """Calculate the exact deadline timestamp when `time_allowed_hrs` expires."""
-    if clock_type == "24X7":
-        return reg_dt + timedelta(hours=time_allowed_hrs)
-
-    remaining_seconds = time_allowed_hrs * 3600.0
-    cur_date = reg_dt.date()
-    while remaining_seconds > 0:
-        if cur_date.weekday() < 6 and cur_date not in holidays:
-            day_start = max(reg_dt, datetime.combine(cur_date, work_start))
-            day_end = datetime.combine(cur_date, work_end)
-            if day_end > day_start:
-                available = (day_end - day_start).total_seconds()
-                if remaining_seconds <= available:
-                    return day_start + timedelta(seconds=remaining_seconds)
-                remaining_seconds -= available
-        cur_date += timedelta(days=1)
-
-    return reg_dt
-
-
 def _select_sla_stop_dt(
     reg_dt: datetime,
     close_dt: datetime | None,
     resolved_dt: datetime | None,
     clock_stop_rule: str,
 ) -> datetime | None:
-    """Resolve SLA clock stop timestamp according to configurable Open Point 1 rule."""
+    """Resolve SLA clock stop timestamp according to the configured rule."""
+    if clock_stop_rule == "resolved_dt_client":
+        return compute_resolved_timestamp(reg_dt=reg_dt, close_dt=close_dt, resolved_dt=resolved_dt)
     if clock_stop_rule == "close_dt":
         return close_dt
     if clock_stop_rule == "resolved_dt":
@@ -123,10 +74,53 @@ def _select_sla_stop_dt(
     raise ValueError(f"Unsupported sla_clock_stop rule: {clock_stop_rule!r}")
 
 
+def _build_tanker_requests_frame(cfg: Settings) -> pd.DataFrame:
+    """Extract and normalize excluded `TANKER REQUEST` records into a PII-free frame."""
+    columns = [
+        "comp_no",
+        "reporting_month",
+        "zone_name",
+        "zone_group",
+        "raw_zone",
+        "locality",
+        "raw_status",
+        "raw_source",
+    ]
+    rejected_path = cfg.data_rejected_dir / "rejected_records.parquet"
+    if not rejected_path.is_file():
+        return pd.DataFrame(columns=columns)
+
+    rej_df = pd.read_parquet(rejected_path)
+    if rej_df.empty or "reason_code" not in rej_df.columns:
+        return pd.DataFrame(columns=columns)
+
+    tanker_df = rej_df[rej_df["reason_code"] == "EXCLUDED_TANKER_REQUEST"].copy()
+    if tanker_df.empty:
+        return pd.DataFrame(columns=columns)
+
+    rows: list[dict[str, str]] = []
+    for row in tanker_df.itertuples(index=False):
+        raw_zone = str(getattr(row, "raw_zone", "") or "").strip()
+        zone_name, zone_group = normalize_zone(raw_zone, rollup_zone7=cfg.rollup_zone7_subzones)
+        rows.append(
+            {
+                "comp_no": str(getattr(row, "comp_no", "") or "").strip(),
+                "reporting_month": str(getattr(row, "reporting_month", "") or "").strip(),
+                "zone_name": zone_name,
+                "zone_group": zone_group,
+                "raw_zone": raw_zone,
+                "locality": normalize_locality(getattr(row, "raw_locality", "")),
+                "raw_status": str(getattr(row, "raw_status", "") or "").strip().upper(),
+                "raw_source": str(getattr(row, "raw_source", "") or "").strip().upper(),
+            }
+        )
+    return pd.DataFrame(rows, columns=columns)
+
+
 def transform_complaints(
     settings: Settings | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Transform `validated_complaints.parquet` into `fact_complaints` and `fact_incidents` Parquets."""
+    """Transform `validated_complaints.parquet` into fact Parquets."""
     cfg = settings or get_settings()
     cfg.ensure_directories()
 
@@ -139,8 +133,8 @@ def transform_complaints(
     df = pd.read_parquet(validated_path)
     targets_df = load_targets(cfg.targets_file)
     holidays = load_public_holidays(cfg.holidays_file)
-    work_start = _parse_hhmm(cfg.working_hours_start)
-    work_end = _parse_hhmm(cfg.working_hours_end)
+    work_start: time = parse_hhmm(cfg.working_hours_start)
+    work_end: time = parse_hhmm(cfg.working_hours_end)
 
     target_map: dict[str, tuple[int, str]] = {
         str(r.COMP_TYPE): (int(r.TIME_ALLOWED_HRS), str(r.CLOCK))
@@ -150,16 +144,23 @@ def transform_complaints(
     if cfg.as_of_timestamp:
         as_of_ts = datetime.strptime(cfg.as_of_timestamp, "%Y-%m-%d %H:%M:%S")
     elif not df.empty:
-        as_of_ts = pd.Timestamp(df["reg_dt"].max()).to_pydatetime() + timedelta(seconds=1)
+        as_of_ts = pd.Timestamp(df["reg_dt"].max()).to_pydatetime() + timedelta_one_second()
     else:
         as_of_ts = datetime.now()
+
+    tanker_df = _build_tanker_requests_frame(cfg)
+    tanker_df.to_parquet(cfg.data_processed_dir / "fact_tanker_requests.parquet", index=False)
 
     if df.empty:
         fact_complaints, fact_incidents = assign_incidents(
             df,
             window_hours=cfg.incident_window_hours,
             resolution_rule=cfg.incident_resolution_rule,
+            resolution_threshold=cfg.incident_resolution_threshold,
             as_of_ts=as_of_ts,
+            work_start=work_start,
+            work_end=work_end,
+            holidays=holidays,
         )
         fact_complaints.to_parquet(cfg.data_processed_dir / "fact_complaints.parquet", index=False)
         fact_incidents.to_parquet(cfg.data_processed_dir / "fact_incidents.parquet", index=False)
@@ -177,6 +178,7 @@ def transform_complaints(
     is_overdue_flags: list[bool] = []
     age_hours_list: list[float] = []
     ageing_buckets: list[str] = []
+    anomaly_flags: list[bool] = []
 
     for row in df.itertuples(index=False):
         reg_dt = pd.Timestamp(row.reg_dt).to_pydatetime()
@@ -186,9 +188,9 @@ def transform_complaints(
         )
         cat = str(row.category)
 
-        target_info = target_map.get(cat)
-        target_hrs = target_info[0] if target_info else None
-        clock_type = target_info[1] if target_info else "NONE"
+        target_hrs, clock_type = resolve_applicable_sla_target(cat, reg_dt, target_map)
+        if cat == "CONTAMINATED WATER" and target_hrs is not None:
+            clock_type = cfg.contaminated_water_clock
 
         stop_dt = _select_sla_stop_dt(reg_dt, close_dt, resolved_dt, cfg.sla_clock_stop)
 
@@ -209,40 +211,37 @@ def transform_complaints(
             due_dt = None
         sla_due_dts.append(due_dt)
 
-        if stop_dt is not None and stop_dt >= reg_dt:
+        has_anomaly = bool(stop_dt is not None and stop_dt < reg_dt) or bool(
+            getattr(row, "has_resolved_before_reg_anomaly", False)
+        )
+        anomaly_flags.append(has_anomaly)
+
+        # In resolved_dt_client mode (or valid >= reg_dt stops), a present stop_dt is resolved
+        treat_as_resolved = stop_dt is not None and (
+            stop_dt >= reg_dt or cfg.sla_clock_stop == "resolved_dt_client"
+        )
+
+        if treat_as_resolved and stop_dt is not None:
             is_res = True
-            raw_hrs = (stop_dt - reg_dt).total_seconds() / 3600.0
-            if clock_type == "24X7":
-                sla_hrs = raw_hrs
-            elif clock_type == "WORKING":
-                sla_hrs = calculate_working_hours(
-                    reg_dt, stop_dt, work_start=work_start, work_end=work_end, holidays=holidays
-                )
-            else:
-                sla_hrs = raw_hrs
-
-            if target_hrs is not None:
-                within = sla_hrs <= float(target_hrs) + 1e-9
-                late = not within
-            else:
-                within = None
-                late = None
-
+            sla_hrs, raw_hrs, within, late = evaluate_sla_outcome(
+                start_dt=reg_dt,
+                stop_dt=stop_dt,
+                time_allowed_hrs=target_hrs,
+                clock_type=clock_type,
+                work_start=work_start,
+                work_end=work_end,
+                holidays=holidays,
+            )
             is_overdue = False
-            age_hrs = raw_hrs
+            age_hrs = max(0.0, float(raw_hrs or 0.0))
         else:
             is_res = False
             raw_hrs = None
             sla_hrs = None
             within = None
             late = None
-
-            # Pending / open complaint evaluated against `as_of_ts`
             age_hrs = max(0.0, (as_of_ts - reg_dt).total_seconds() / 3600.0)
-            if due_dt is not None:
-                is_overdue = as_of_ts > due_dt
-            else:
-                is_overdue = False
+            is_overdue = (as_of_ts > due_dt) if due_dt is not None else False
 
         if age_hrs <= 24.0:
             bucket = "0-24h"
@@ -256,8 +255,8 @@ def transform_complaints(
             bucket = ">7d"
 
         is_resolved_flags.append(is_res)
-        raw_res_hours.append(round(raw_hrs, 4) if raw_hrs is not None else None)
-        sla_res_hours.append(round(sla_hrs, 4) if sla_hrs is not None else None)
+        raw_res_hours.append(raw_hrs)
+        sla_res_hours.append(sla_hrs)
         is_within_sla_flags.append(within)
         is_late_flags.append(late)
         is_overdue_flags.append(is_overdue)
@@ -277,6 +276,7 @@ def transform_complaints(
     transformed["is_overdue"] = is_overdue_flags
     transformed["age_hours"] = age_hours_list
     transformed["ageing_bucket"] = ageing_buckets
+    transformed["has_resolved_before_reg_anomaly"] = anomaly_flags
     transformed["sla_clock_stop_rule"] = cfg.sla_clock_stop
     transformed["as_of_timestamp"] = as_of_ts
 
@@ -284,7 +284,11 @@ def transform_complaints(
         transformed,
         window_hours=cfg.incident_window_hours,
         resolution_rule=cfg.incident_resolution_rule,
+        resolution_threshold=cfg.incident_resolution_threshold,
         as_of_ts=as_of_ts,
+        work_start=work_start,
+        work_end=work_end,
+        holidays=holidays,
     )
 
     fact_complaints_path = cfg.data_processed_dir / "fact_complaints.parquet"
@@ -293,9 +297,28 @@ def transform_complaints(
     fact_incidents.to_parquet(fact_incidents_path, index=False)
 
     logger.info(
-        "Transformed %d complaints into %d incidents (SLA stop rule=%s).",
+        "Transformed %d complaints into %d incidents and %d tanker requests (SLA stop rule=%s).",
         len(fact_complaints),
         len(fact_incidents),
+        len(tanker_df),
         cfg.sla_clock_stop,
     )
     return fact_complaints, fact_incidents
+
+
+def timedelta_one_second():
+    """Return a 1-second timedelta for default `as_of_timestamp` bounds."""
+    from datetime import timedelta
+
+    return timedelta(seconds=1)
+
+
+__all__ = [
+    "calculate_working_hours",
+    "compute_resolved_timestamp",
+    "compute_sla_due_timestamp",
+    "evaluate_sla_outcome",
+    "load_public_holidays",
+    "resolve_applicable_sla_target",
+    "transform_complaints",
+]

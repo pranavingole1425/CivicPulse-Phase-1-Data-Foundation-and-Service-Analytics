@@ -39,7 +39,7 @@ def _build_dashboard_test_warehouse(
                 "CONSUMER": "Hidden Citizen",
                 "MOBILE": "9999999991",
                 "LOCALITY": "Freeganj",
-                "RESOLVED_DT": "",
+                "RESOLVED_DT": "10-10-2026 14:00",
             },
             {
                 "COMP_NO": "KJ_DASH_2",
@@ -78,7 +78,7 @@ def _build_dashboard_test_warehouse(
                 "CONSUMER": "Hidden Citizen 4",
                 "MOBILE": "9999999994",
                 "LOCALITY": "Nanakheda",
-                "RESOLVED_DT": "",
+                "RESOLVED_DT": "12-10-2026 16:00",
             },
         ]
     ).to_csv(raw_dir / "KJSL_complaints_2026_10.csv", index=False)
@@ -187,5 +187,48 @@ def test_dashboard_interactive_filters_zone7_rollup_and_mobile_scope(
     assert not at.exception, at.exception
     assert len(at.dataframe) >= 1
     assert set(at.dataframe[0].value["comp_no"].tolist()) == {"KJ_DASH_2"}
+
+    clear_settings_cache()
+
+
+@pytest.mark.unit
+def test_dashboard_theme_switching_adapts_text_and_plotly_colors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify Light/Dark theme switching updates Streamlit UI and Plotly text contrast."""
+    import plotly.graph_objects as go
+    import streamlit as st
+    from dashboard.components.styles import apply_blue_theme, get_theme_palette
+
+    _build_dashboard_test_warehouse(monkeypatch, tmp_path)
+
+    app_file = PROJECT_ROOT / "dashboard" / "app.py"
+    at = AppTest.from_file(str(app_file), default_timeout=30)
+    at.run()
+    assert not at.exception, at.exception
+
+    # Switch via sidebar appearance control between Dark and Light
+    at.sidebar.selectbox(key="cp_theme_mode").select("Dark").run()
+    assert not at.exception, at.exception
+    at.sidebar.selectbox(key="cp_theme_mode").select("Light").run()
+    assert not at.exception, at.exception
+
+    # Verify Plotly theme helper produces high-contrast text colors for both modes
+    st.session_state["cp_theme_mode"] = "Dark"
+    dark_pal = get_theme_palette()
+    assert dark_pal["is_dark"] is True
+    fig_dark = apply_blue_theme(go.Figure(go.Bar(x=["Z1"], y=[10])), "Dark Title")
+    assert fig_dark.layout.font.color == "#F1F5F9"
+    assert fig_dark.layout.title.font.color == "#E0F2FE"
+    assert fig_dark.data[0].outsidetextfont.color == "#F1F5F9"
+
+    st.session_state["cp_theme_mode"] = "Light"
+    light_pal = get_theme_palette()
+    assert light_pal["is_dark"] is False
+    fig_light = apply_blue_theme(go.Figure(go.Bar(x=["Z1"], y=[10])), "Light Title")
+    assert fig_light.layout.font.color == "#0F172A"
+    assert fig_light.layout.title.font.color == "#0B4F8A"
+    assert fig_light.data[0].outsidetextfont.color == "#0F172A"
 
     clear_settings_cache()

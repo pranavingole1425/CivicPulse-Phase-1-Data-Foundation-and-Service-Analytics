@@ -1,6 +1,6 @@
 -- ==============================================================================
 -- CivicPulse Phase 1 - Fact Tables (PII-Free)
--- Builds: fact_complaints, fact_incidents
+-- Builds: fact_complaints, fact_incidents, fact_tanker_requests
 -- ==============================================================================
 
 CREATE OR REPLACE TABLE fact_complaints AS
@@ -15,7 +15,13 @@ SELECT
     CAST(c.close_dt AS TIMESTAMP) AS close_dt,
     CAST(c.resolved_dt AS TIMESTAMP) AS resolved_dt,
     CAST(c.sla_stop_dt AS TIMESTAMP) AS sla_stop_dt,
-    CAST(c.sla_stop_dt AS DATE) AS sla_stop_date,
+    -- Clamp backlog event date >= reg_date so reconstructed RESOLVED_DT < REG_DT
+    -- anomalies never create negative daily/weekly backlog balances.
+    CASE
+        WHEN c.sla_stop_dt IS NOT NULL
+            THEN GREATEST(CAST(c.reg_dt AS DATE), CAST(c.sla_stop_dt AS DATE))
+        ELSE NULL
+    END AS sla_stop_date,
     CAST(c.sla_due_dt AS TIMESTAMP) AS sla_due_dt,
     c.category,
     c.raw_category,
@@ -54,8 +60,10 @@ SELECT
     CAST(i.first_reg_dt AS TIMESTAMP) AS first_reg_dt,
     CAST(i.last_reg_dt AS TIMESTAMP) AS last_reg_dt,
     CAST(i.complaint_count AS INTEGER) AS complaint_count,
+    CAST(i.required_resolved_count AS INTEGER) AS required_resolved_count,
     CAST(i.resolved_complaint_count AS INTEGER) AS resolved_complaint_count,
     CAST(i.pending_complaint_count AS INTEGER) AS pending_complaint_count,
+    CAST(i.resolved_pct AS DOUBLE) AS resolved_pct,
     CAST(i.is_burst_main AS BOOLEAN) AS is_burst_main,
     i.incident_status,
     CAST(i.incident_stop_dt AS TIMESTAMP) AS incident_stop_dt,
@@ -68,3 +76,16 @@ SELECT
     CAST(i.is_overdue AS BOOLEAN) AS is_overdue,
     i.resolution_rule_applied
 FROM read_parquet('{fact_incidents_parquet}') AS i;
+
+-- Separate non-complaint service request table for Mr. Parmar (excluded from SLA figures)
+CREATE OR REPLACE TABLE fact_tanker_requests AS
+SELECT
+    t.comp_no,
+    t.reporting_month,
+    t.zone_name,
+    t.zone_group,
+    t.raw_zone,
+    t.locality,
+    t.raw_status,
+    t.raw_source
+FROM read_parquet('{fact_tanker_requests_parquet}') AS t;

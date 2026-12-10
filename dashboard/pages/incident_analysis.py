@@ -14,29 +14,29 @@ from src.analytics.incident_metrics import (
 )
 
 from dashboard.components import (
-    ACCENT_BLUE,
-    BLUE_PALETTE,
-    PRIMARY_NAVY,
     DashboardFilters,
     apply_blue_theme,
+    get_theme_palette,
     render_active_filter_bar,
     render_info_banner,
     render_kpi_cards,
+    run_cached_query,
 )
 
 
 def render(db_path: Path, filters: DashboardFilters) -> None:
     """Render incident-level KPIs, monthly/zone/category distributions, and burst clusters."""
-    st.subheader("Incident Analysis")
+    st.subheader("Incident Analysis (Incident Level – >= 90% Resolution Threshold)")
     render_active_filter_bar(filters)
     q = filters.as_query_kwargs()
+    pal = get_theme_palette()
 
-    inc = get_incident_summary(db_path=db_path, **q)
+    inc = run_cached_query(get_incident_summary, db_path=db_path, **q)
     render_info_banner(
-        "Incident Grouping Rule (BRD R15–R17 / DEC-02): Complaints of the same canonical category, "
-        "zone, and locality within 6 hours are grouped into one incident. Incident resolution follows "
-        "`last_resolved` by default pending client confirmation on Open Point 2.",
-        warning=True,
+        "Incident Grouping & 90% Resolution Rule (BRD R15–R16 / Client Clarification): Complaints "
+        "of the same canonical category, zone, and locality within 6 hours form one incident. An "
+        "incident is marked RESOLVED when at least 90% (ceiling) of its constituent complaints are "
+        "resolved, using that threshold-crossing RESOLVED timestamp for SLA evaluation.",
     )
 
     render_kpi_cards(
@@ -74,10 +74,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         st.info("No incidents match the current filter selection.")
         return
 
-    monthly_df = get_incident_breakdown(group_by="reporting_month", db_path=db_path, **q)
+    monthly_df = run_cached_query(
+        get_incident_breakdown, db_path=db_path, group_by="reporting_month", **q
+    )
     zone_group_col = "zone_group" if filters.use_zone_group else "zone_name"
-    zone_df = get_incident_breakdown(group_by=zone_group_col, db_path=db_path, **q)
-    cat_df = get_incident_breakdown(group_by="category", db_path=db_path, **q)
+    zone_df = run_cached_query(
+        get_incident_breakdown, db_path=db_path, group_by=zone_group_col, **q
+    )
+    cat_df = run_cached_query(get_incident_breakdown, db_path=db_path, group_by="category", **q)
 
     col1, col2 = st.columns(2)
     with col1:
@@ -87,7 +91,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 x=monthly_df["group_key"],
                 y=monthly_df["total_incidents"],
                 name="Total Incidents",
-                marker_color=PRIMARY_NAVY,
+                marker_color=pal["navy"],
             )
         )
         fig_m.add_trace(
@@ -96,13 +100,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 y=monthly_df["multi_complaint_incidents"],
                 name="Multi-Complaint (Burst)",
                 mode="lines+markers",
-                line=dict(color=ACCENT_BLUE, width=2.5),
+                line=dict(color=pal["accent"], width=2.5),
             )
         )
         apply_blue_theme(fig_m, "Monthly Incident Trends")
         fig_m.update_xaxes(title_text="Reporting Month")
         fig_m.update_yaxes(title_text="Incidents")
-        st.plotly_chart(fig_m, width="stretch")
+        st.plotly_chart(fig_m, width="stretch", theme=None)
 
     with col2:
         fig_z = px.bar(
@@ -110,7 +114,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             x="group_key",
             y="total_incidents",
             color="multi_complaint_incidents",
-            color_continuous_scale=["#7CC0F7", "#1D6FA5", "#0B4F8A"],
+            color_continuous_scale=pal["volume_scale"],
             labels={
                 "group_key": "Zone",
                 "total_incidents": "Incidents",
@@ -119,7 +123,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         )
         apply_blue_theme(fig_z, "Incident Distribution by Zone", show_legend=False)
         fig_z.update_layout(coloraxis_showscale=False)
-        st.plotly_chart(fig_z, width="stretch")
+        st.plotly_chart(fig_z, width="stretch", theme=None)
 
     fig_cat = go.Figure()
     fig_cat.add_trace(
@@ -127,7 +131,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             x=cat_df["group_key"],
             y=cat_df["total_incidents"],
             name="Total Incidents",
-            marker_color=BLUE_PALETTE[0],
+            marker_color=pal["navy"],
         )
     )
     fig_cat.add_trace(
@@ -135,14 +139,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             x=cat_df["group_key"],
             y=cat_df["associated_complaints"],
             name="Associated Complaints",
-            marker_color=BLUE_PALETTE[2],
+            marker_color=pal["accent"],
         )
     )
     fig_cat.update_layout(barmode="group")
     apply_blue_theme(fig_cat, "Incident vs Complaint Count by Category", height=350)
     fig_cat.update_xaxes(title_text="Category")
     fig_cat.update_yaxes(title_text="Count")
-    st.plotly_chart(fig_cat, width="stretch")
+    st.plotly_chart(fig_cat, width="stretch", theme=None)
 
     st.markdown("#### Largest Multi-Complaint / Burst Main Incidents")
     ic1, ic2, ic3 = st.columns([1, 1, 1])
@@ -168,9 +172,10 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             key="cp_inc_limit",
         )
 
-    burst_df = get_multi_complaint_incidents(
-        limit=int(inc_limit),
+    burst_df = run_cached_query(
+        get_multi_complaint_incidents,
         db_path=db_path,
+        limit=int(inc_limit),
         min_complaints=int(min_cluster),
         incident_status=inc_status,
         **q,
@@ -191,9 +196,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 "first_reg_dt": "First Registered",
                 "last_reg_dt": "Last Registered",
                 "complaint_count": st.column_config.NumberColumn("Complaints", format="%d"),
+                "required_resolved_count": st.column_config.NumberColumn("90% Req", format="%d"),
                 "resolved_complaint_count": st.column_config.NumberColumn("Resolved", format="%d"),
                 "pending_complaint_count": st.column_config.NumberColumn("Pending", format="%d"),
+                "resolved_pct": st.column_config.NumberColumn("Resolved %", format="%.1f%%"),
                 "incident_status": "Status",
+                "incident_stop_dt": "90% Stop At",
                 "duration_hours": st.column_config.NumberColumn("Duration (hrs)", format="%.2f"),
+                "time_allowed_hrs": st.column_config.NumberColumn("Target (hrs)", format="%.0f"),
+                "is_within_sla": "Within SLA",
             },
         )

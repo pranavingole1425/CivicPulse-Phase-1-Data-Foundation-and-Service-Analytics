@@ -16,30 +16,29 @@ from src.analytics.sla_metrics import (
 )
 
 from dashboard.components import (
-    ACCENT_BLUE,
-    BLUE_PALETTE,
-    PRIMARY_BLUE,
-    PRIMARY_NAVY,
     DashboardFilters,
     apply_blue_theme,
+    get_theme_palette,
     render_active_filter_bar,
     render_info_banner,
     render_kpi_cards,
+    run_cached_query,
 )
 
 
 def render(db_path: Path, filters: DashboardFilters) -> None:
     """Render SLA compliance by category/zone, late complaints, and resolution distributions."""
-    st.subheader("SLA Performance")
+    st.subheader("SLA Performance (Complaint Level)")
     render_active_filter_bar(filters)
     q = filters.as_query_kwargs()
+    pal = get_theme_palette()
 
-    sla_kpis = get_sla_kpis(db_path=db_path, **q)
+    sla_kpis = run_cached_query(get_sla_kpis, db_path=db_path, **q)
     render_info_banner(
-        f"Provisional SLA Rule (DEC-01): Clock stops at `{sla_kpis['sla_clock_stop_rule']}`. "
-        "Working-hours categories use Mon–Sat 10:00–17:30; SEWER OVERFLOW, NO WATER, and "
-        "CONTAMINATED WATER use a 24x7 clock per KJSL_complaints_targets.csv.",
-        warning=True,
+        f"Confirmed SLA Rules (`{sla_kpis['sla_clock_stop_rule']}`): Resolution clock stops at "
+        "RESOLVED (CLOSE_DT - 3 days before 2026-04-01; RESOLVED_DT from 2026-04-01 onwards). "
+        "Historical Leakage SLA: 48h (< 2026-04-01) -> 24h (>= 2026-04-01) working hours "
+        "(Mon–Sat 10:00–17:30); SEWER OVERFLOW, NO WATER, and CONTAMINATED WATER use a 24x7 clock.",
     )
 
     render_kpi_cards(
@@ -74,10 +73,10 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         st.info("No resolved SLA-evaluated complaints match the current filter selection.")
         return
 
-    cat_df = get_sla_by_category(db_path=db_path, **q)
-    zone_df = get_sla_by_zone(db_path=db_path, **q)
-    monthly_df = get_monthly_sla_trend(db_path=db_path, **q)
-    samples_df = get_resolution_time_samples(limit=12000, db_path=db_path, **q)
+    cat_df = run_cached_query(get_sla_by_category, db_path=db_path, **q)
+    zone_df = run_cached_query(get_sla_by_zone, db_path=db_path, **q)
+    monthly_df = run_cached_query(get_monthly_sla_trend, db_path=db_path, **q)
+    samples_df = run_cached_query(get_resolution_time_samples, db_path=db_path, limit=12000, **q)
 
     col1, col2 = st.columns(2)
     with col1:
@@ -88,7 +87,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             orientation="h",
             text="sla_compliance_pct",
             color="clock_type",
-            color_discrete_map={"WORKING": PRIMARY_NAVY, "24X7": "#0E8A9D"},
+            color_discrete_map={"WORKING": pal["navy"], "24X7": pal["teal"]},
             labels={
                 "sla_compliance_pct": "SLA Compliance (%)",
                 "category": "Category",
@@ -97,7 +96,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         )
         fig_cat.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
         apply_blue_theme(fig_cat, "SLA Compliance (%) by Complaint Type")
-        st.plotly_chart(fig_cat, width="stretch")
+        st.plotly_chart(fig_cat, width="stretch", theme=None)
 
     with col2:
         fig_late = go.Figure()
@@ -106,7 +105,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 x=cat_df["category"],
                 y=cat_df["within_sla"],
                 name="Within Time",
-                marker_color=PRIMARY_BLUE,
+                marker_color=pal["blue"],
             )
         )
         fig_late.add_trace(
@@ -114,14 +113,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 x=cat_df["category"],
                 y=cat_df["late_resolved"],
                 name="Late Resolved",
-                marker_color="#B91C1C",
+                marker_color=pal["alert"],
             )
         )
         fig_late.update_layout(barmode="stack")
         apply_blue_theme(fig_late, "Late vs Within-SLA Resolved Complaints by Type")
         fig_late.update_xaxes(title_text="Category")
         fig_late.update_yaxes(title_text="Complaints")
-        st.plotly_chart(fig_late, width="stretch")
+        st.plotly_chart(fig_late, width="stretch", theme=None)
 
     col3, col4 = st.columns(2)
     with col3:
@@ -132,13 +131,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 y=monthly_df["sla_compliance_pct"],
                 mode="lines+markers",
                 name="SLA Compliance %",
-                line=dict(color=PRIMARY_NAVY, width=3),
+                line=dict(color=pal["navy"], width=3),
             )
         )
         apply_blue_theme(fig_trend, "Monthly SLA Compliance Trend (%)")
         fig_trend.update_xaxes(title_text="Reporting Month")
         fig_trend.update_yaxes(title_text="SLA %", range=[0, 105])
-        st.plotly_chart(fig_trend, width="stretch")
+        st.plotly_chart(fig_trend, width="stretch", theme=None)
 
     with col4:
         if not samples_df.empty:
@@ -148,7 +147,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 y="sla_resolution_hours",
                 color="category",
                 points=False,
-                color_discrete_sequence=BLUE_PALETTE,
+                color_discrete_sequence=pal["palette"],
                 labels={
                     "category": "Category",
                     "sla_resolution_hours": "Resolution Time (SLA hrs)",
@@ -159,7 +158,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 "Resolution Time Distribution by Category (SLA Clock Hours)",
                 show_legend=False,
             )
-            st.plotly_chart(fig_box, width="stretch")
+            st.plotly_chart(fig_box, width="stretch", theme=None)
 
     col5, col6 = st.columns(2)
     with col5:
@@ -177,7 +176,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 x=cat_df["category"],
                 y=cat_df["median_resolution_hours"],
                 name="Median (hrs)",
-                marker_color=PRIMARY_NAVY,
+                marker_color=pal["navy"],
             )
         )
         fig_target.add_trace(
@@ -185,14 +184,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 x=cat_df["category"],
                 y=cat_df["p90_resolution_hours"],
                 name="P90 (hrs)",
-                marker_color=ACCENT_BLUE,
+                marker_color=pal["accent"],
             )
         )
         fig_target.update_layout(barmode="group")
         apply_blue_theme(fig_target, "Contract Target vs Median & P90 Resolution Hours", height=360)
         fig_target.update_xaxes(title_text="Category")
         fig_target.update_yaxes(title_text="Hours")
-        st.plotly_chart(fig_target, width="stretch")
+        st.plotly_chart(fig_target, width="stretch", theme=None)
 
     with col6:
         fig_zone = px.bar(
@@ -201,7 +200,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             y="sla_compliance_pct",
             text="sla_compliance_pct",
             color="late_resolved",
-            color_continuous_scale=["#3898EC", "#0B4F8A", "#B91C1C"],
+            color_continuous_scale=pal["heat_scale_inv"],
             labels={
                 "zone": "Zone",
                 "sla_compliance_pct": "SLA Compliance (%)",
@@ -211,7 +210,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         fig_zone.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
         apply_blue_theme(fig_zone, "SLA Compliance (%) by Zone", height=360, show_legend=False)
         fig_zone.update_layout(coloraxis_showscale=False)
-        st.plotly_chart(fig_zone, width="stretch")
+        st.plotly_chart(fig_zone, width="stretch", theme=None)
 
     st.markdown("#### SLA Performance Summary by Complaint Type")
     st.dataframe(

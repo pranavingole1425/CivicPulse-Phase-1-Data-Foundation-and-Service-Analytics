@@ -6,6 +6,7 @@ from pathlib import Path
 
 import plotly.express as px
 import streamlit as st
+from src.analytics.incident_metrics import get_leakage_incident_ranking
 from src.analytics.sla_metrics import (
     get_leakage_monthly_zone_trend,
     get_leakage_zone_ranking,
@@ -13,22 +14,24 @@ from src.analytics.sla_metrics import (
 )
 
 from dashboard.components import (
-    BLUE_PALETTE,
     DashboardFilters,
     apply_blue_theme,
+    get_theme_palette,
     render_active_filter_bar,
     render_info_banner,
     render_kpi_cards,
+    run_cached_query,
 )
 
 
 def render(db_path: Path, filters: DashboardFilters) -> None:
     """Render all-zone ranking, worst-performing zones, and 12-month leakage trend."""
-    st.subheader("Zone Performance & Leakage Target Analysis")
+    st.subheader("Zone Performance & Leakage Target Analysis (Complaint & Incident Levels)")
     render_active_filter_bar(filters)
     q = filters.as_query_kwargs()
+    pal = get_theme_palette()
 
-    zone_df = get_sla_by_zone(db_path=db_path, **q)
+    zone_df = run_cached_query(get_sla_by_zone, db_path=db_path, **q)
     if zone_df.empty:
         st.info("No zone records match the selected filters.")
         return
@@ -74,7 +77,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             orientation="h",
             text="sla_compliance_pct",
             color="late_leakage_repairs",
-            color_continuous_scale=["#3898EC", "#0B4F8A", "#B91C1C"],
+            color_continuous_scale=pal["heat_scale_inv"],
             labels={
                 "sla_compliance_pct": "SLA Compliance (%)",
                 "zone": "Zone",
@@ -86,7 +89,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             fig_sla, "Overall SLA Compliance (%) by Zone", height=440, show_legend=False
         )
         fig_sla.update_layout(coloraxis_showscale=False)
-        st.plotly_chart(fig_sla, width="stretch")
+        st.plotly_chart(fig_sla, width="stretch", theme=None)
 
     with col2:
         fig_leak = px.bar(
@@ -96,7 +99,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             orientation="h",
             text="late_leakage_repairs",
             color="leakage_sla_pct",
-            color_continuous_scale=["#B91C1C", "#3898EC", "#0B4F8A"],
+            color_continuous_scale=pal["heat_scale"],
             labels={
                 "late_leakage_repairs": "Late Leakage Repairs",
                 "zone": "Zone",
@@ -110,7 +113,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             height=440,
             show_legend=False,
         )
-        st.plotly_chart(fig_leak, width="stretch")
+        st.plotly_chart(fig_leak, width="stretch", theme=None)
 
     st.markdown("#### Complete Zone Performance Ranking (Worst SLA First)")
     st.dataframe(
@@ -135,9 +138,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         },
     )
 
-    st.markdown("#### Leakage Repair Target Trend (Filtered Period)")
-    leak_rank = get_leakage_zone_ranking(db_path=db_path, **q)
-    leak_monthly = get_leakage_monthly_zone_trend(db_path=db_path, **q)
+    st.markdown("#### Leakage Repair Target Trend (48h Pre-Apr 2026 vs 24h Apr 2026+)")
+    leak_rank = run_cached_query(get_leakage_zone_ranking, db_path=db_path, **q)
+    leak_inc_rank = run_cached_query(get_leakage_incident_ranking, db_path=db_path, **q)
+    leak_monthly = run_cached_query(get_leakage_monthly_zone_trend, db_path=db_path, **q)
+    if not leak_inc_rank.empty:
+        st.markdown("##### Incident-Level Leakage Ranking (90% Threshold)")
+        st.dataframe(leak_inc_rank, width="stretch", hide_index=True)
     if not leak_rank.empty and not leak_monthly.empty:
         focus_zones = st.multiselect(
             "Compare Zones on Monthly Leakage SLA Trend",
@@ -154,7 +161,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             y="leakage_sla_pct",
             color="zone",
             markers=True,
-            color_discrete_sequence=BLUE_PALETTE,
+            color_discrete_sequence=pal["palette"],
             labels={
                 "reporting_month": "Reporting Month",
                 "leakage_sla_pct": "Leakage SLA %",
@@ -163,7 +170,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         )
         apply_blue_theme(fig_trend, "Monthly Leakage SLA Compliance (%) by Zone", height=380)
         fig_trend.update_yaxes(range=[0, 105])
-        st.plotly_chart(fig_trend, width="stretch")
+        st.plotly_chart(fig_trend, width="stretch", theme=None)
 
         render_info_banner(
             "Analytical Limitation: Raw complaint registers do not record pipe age, water pressure, "

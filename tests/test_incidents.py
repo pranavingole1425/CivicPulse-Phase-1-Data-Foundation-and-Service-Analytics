@@ -116,7 +116,7 @@ def test_incident_sql_measures_and_breakdowns(tmp_path: Path) -> None:
             {
                 "COMP_NO": "INC_1",
                 "REG_DT": "10-08-2026 10:00",
-                "CLOSE_DT": "10-08-2026 13:00",
+                "CLOSE_DT": "13-08-2026 13:00",
                 "COMP_TYPE": "LEAKAGE",
                 "ZONE": "ZONE 4",
                 "STATUS": "CLOSED",
@@ -124,12 +124,12 @@ def test_incident_sql_measures_and_breakdowns(tmp_path: Path) -> None:
                 "CONSUMER": "C1",
                 "MOBILE": "9000000101",
                 "LOCALITY": "Mahakal",
-                "RESOLVED_DT": "",
+                "RESOLVED_DT": "10-08-2026 13:00",
             },
             {
                 "COMP_NO": "INC_2",
                 "REG_DT": "10-08-2026 12:30",
-                "CLOSE_DT": "10-08-2026 15:00",
+                "CLOSE_DT": "13-08-2026 15:00",
                 "COMP_TYPE": "LEAKAGE",
                 "ZONE": "ZONE 4",
                 "STATUS": "CLOSED",
@@ -137,7 +137,7 @@ def test_incident_sql_measures_and_breakdowns(tmp_path: Path) -> None:
                 "CONSUMER": "C2",
                 "MOBILE": "9000000102",
                 "LOCALITY": "Mahakal",
-                "RESOLVED_DT": "",
+                "RESOLVED_DT": "10-08-2026 15:00",
             },
             {
                 "COMP_NO": "INC_3",
@@ -192,3 +192,71 @@ def test_incident_sql_measures_and_breakdowns(tmp_path: Path) -> None:
     bursts = get_multi_complaint_incidents(db_path=cfg.duckdb_path)
     assert len(bursts) == 1
     assert int(bursts.iloc[0]["complaint_count"]) == 2
+
+
+@pytest.mark.unit
+def test_incident_90_percent_resolution_threshold_and_sla() -> None:
+    """Verify 90% ceiling threshold across 10 and 11 complaint incidents plus SLA calculation."""
+    from datetime import timedelta
+
+    def _make_cluster(total: int, resolved: int) -> pd.DataFrame:
+        base = datetime(2026, 4, 6, 10, 0)  # Monday 10:00 AM
+        rows = []
+        for idx in range(total):
+            is_res = idx < resolved
+            # Resolve sequentially: 1st at +1h, ..., 9th at +9h (within 24h), 10th at +40h (would be late)
+            stop_dt = (
+                base + timedelta(hours=35 if idx == total - 1 else idx + 1) if is_res else None
+            )
+            rows.append(
+                {
+                    "comp_no": f"C_{total}_{idx}",
+                    "reporting_month": "2026-04",
+                    "category": "LEAKAGE",
+                    "zone_name": "ZONE 4",
+                    "zone_group": "ZONE 4",
+                    "locality": "Mahakal",
+                    "reg_dt": base + timedelta(minutes=idx * 5),
+                    "sla_stop_dt": stop_dt,
+                    "time_allowed_hrs": 24,
+                    "clock_type": "WORKING",
+                    "sla_resolution_hours": 1.0 if is_res else None,
+                    "is_resolved": is_res,
+                    "is_within_sla": True if is_res else None,
+                    "is_overdue": not is_res,
+                }
+            )
+        return pd.DataFrame(rows)
+
+    # 8/10 = 80% -> OPEN
+    _, inc_8_10 = assign_incidents(_make_cluster(10, 8), resolution_rule="threshold_90_pct")
+    assert inc_8_10.iloc[0]["incident_status"] == "OPEN"
+    assert int(inc_8_10.iloc[0]["required_resolved_count"]) == 9
+    assert pd.isna(inc_8_10.iloc[0]["incident_stop_dt"])
+
+    # 9/10 = 90% -> RESOLVED at 9th complaint resolution timestamp (+9h from Mon 10:00 = Mon 19:00 -> 7.5 working hrs <= 24h)
+    _, inc_9_10 = assign_incidents(_make_cluster(10, 9), resolution_rule="threshold_90_pct")
+    assert inc_9_10.iloc[0]["incident_status"] == "RESOLVED"
+    assert pd.Timestamp(inc_9_10.iloc[0]["incident_stop_dt"]).to_pydatetime() == datetime(
+        2026, 4, 6, 19, 0
+    )
+    assert bool(inc_9_10.iloc[0]["is_within_sla"]) is True
+
+    # 10/10 = 100% -> remains RESOLVED using the 9th (threshold-crossing) timestamp, not the 10th
+    _, inc_10_10 = assign_incidents(_make_cluster(10, 10), resolution_rule="threshold_90_pct")
+    assert inc_10_10.iloc[0]["incident_status"] == "RESOLVED"
+    assert pd.Timestamp(inc_10_10.iloc[0]["incident_stop_dt"]).to_pydatetime() == datetime(
+        2026, 4, 6, 19, 0
+    )
+
+    # 9/11 -> ceil(0.9 * 11) = 10 -> OPEN
+    _, inc_9_11 = assign_incidents(_make_cluster(11, 9), resolution_rule="threshold_90_pct")
+    assert int(inc_9_11.iloc[0]["required_resolved_count"]) == 10
+    assert inc_9_11.iloc[0]["incident_status"] == "OPEN"
+
+    # 10/11 -> RESOLVED at 10th resolution timestamp
+    _, inc_10_11 = assign_incidents(_make_cluster(11, 10), resolution_rule="threshold_90_pct")
+    assert inc_10_11.iloc[0]["incident_status"] == "RESOLVED"
+    assert pd.Timestamp(inc_10_11.iloc[0]["incident_stop_dt"]).to_pydatetime() == datetime(
+        2026, 4, 6, 20, 0
+    )

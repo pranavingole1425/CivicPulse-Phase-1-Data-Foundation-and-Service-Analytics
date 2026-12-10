@@ -16,7 +16,13 @@ from src.reporting.monthly_return import (
 from src.reporting.weekly_report import export_weekly_report_bundle, generate_weekly_report
 from src.utils.config import Settings
 
-from dashboard.components import DashboardFilters, render_info_banner, render_kpi_cards
+from dashboard.components import (
+    DashboardFilters,
+    get_cached_bundle_bytes,
+    render_info_banner,
+    render_kpi_cards,
+    run_cached_query,
+)
 
 
 def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None:
@@ -24,15 +30,17 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
     del (
         filters
     )  # Regulatory snapshots are intentionally immutable and unaffected by sidebar filters
-    st.subheader("Regulatory Reports & Weekly Status")
+    st.subheader("Regulatory Reports & Weekly Status (Complaint Level)")
 
     render_info_banner(
         "Immutable Snapshot Guarantee (BRD R23): Filed monthly regulatory returns shown below are "
         "read from `monthly_regulatory_snapshots` and are NEVER altered by sidebar filters or "
-        "subsequent monthly data loads."
+        "subsequent monthly data loads. Regulator Lock Notice: Final sign-off on duplicates & "
+        "exclusions, CONTAMINATED WATER clock, holidays, and blank zones is pending written "
+        "confirmation from Sunita Joshi."
     )
 
-    filed_summary = list_filed_months(db_path=db_path)
+    filed_summary = run_cached_query(list_filed_months, db_path=db_path)
     if filed_summary.empty:
         st.warning(
             "No filed regulatory snapshots found in DuckDB. Run `python run_pipeline.py --all`."
@@ -74,8 +82,12 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
             index=len(months) - 1,
             key="cp_reg_month",
         )
-        snap_df = get_monthly_snapshot(selected_month, db_path=db_path)
-        zone_df = compute_monthly_zone_breakdown(selected_month, db_path=db_path)
+        snap_df = run_cached_query(
+            get_monthly_snapshot, db_path=db_path, reporting_month=selected_month
+        )
+        zone_df = run_cached_query(
+            compute_monthly_zone_breakdown, db_path=db_path, reporting_month=selected_month
+        )
 
         st.markdown(f"##### Official Monthly Return – {selected_month} (Immutable Snapshot)")
         st.dataframe(
@@ -91,34 +103,40 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
             },
         )
 
-        bundle = export_monthly_return_bundle(selected_month, settings=settings)
+        bundle = get_cached_bundle_bytes(
+            "monthly_return",
+            selected_month,
+            db_path=db_path,
+            reports_dir=settings.reports_dir,
+            exporter=lambda: export_monthly_return_bundle(selected_month, settings=settings),
+        )
         dl1, dl2, dl3, dl4 = st.columns(4)
         with dl1:
             st.download_button(
                 "Download Return CSV",
-                data=bundle["csv"].read_bytes(),
-                file_name=bundle["csv"].name,
+                data=bundle["csv"][1],
+                file_name=bundle["csv"][0],
                 mime="text/csv",
             )
         with dl2:
             st.download_button(
                 "Download Return Excel",
-                data=bundle["xlsx"].read_bytes(),
-                file_name=bundle["xlsx"].name,
+                data=bundle["xlsx"][1],
+                file_name=bundle["xlsx"][0],
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
         with dl3:
             st.download_button(
                 "Download Return PDF",
-                data=bundle["pdf"].read_bytes(),
-                file_name=bundle["pdf"].name,
+                data=bundle["pdf"][1],
+                file_name=bundle["pdf"][0],
                 mime="application/pdf",
             )
         with dl4:
             st.download_button(
                 "Download Zone Breakdown CSV",
-                data=bundle["zone_csv"].read_bytes(),
-                file_name=bundle["zone_csv"].name,
+                data=bundle["zone_csv"][1],
+                file_name=bundle["zone_csv"][0],
                 mime="text/csv",
             )
 
@@ -137,7 +155,7 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
         )
 
     with tab_weekly:
-        bounds = get_available_weekly_dates(db_path=db_path)
+        bounds = run_cached_query(get_available_weekly_dates, db_path=db_path)
         min_d = bounds["min_date"]
         max_d = bounds["max_date"]
         if hasattr(min_d, "date"):
@@ -154,7 +172,9 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
             max_value=default_end,
             key="cp_weekly_end",
         )
-        weekly_df = generate_weekly_report(week_ending, db_path=db_path)
+        weekly_df = run_cached_query(
+            generate_weekly_report, db_path=db_path, week_ending=week_ending
+        )
         st.markdown(f"##### Weekly Complaint Status – Week Ending {week_ending.isoformat()}")
         st.dataframe(
             weekly_df,
@@ -169,27 +189,33 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
             },
         )
 
-        w_bundle = export_weekly_report_bundle(week_ending, settings=settings)
+        w_bundle = get_cached_bundle_bytes(
+            "weekly_report",
+            week_ending.isoformat(),
+            db_path=db_path,
+            reports_dir=settings.reports_dir,
+            exporter=lambda: export_weekly_report_bundle(week_ending, settings=settings),
+        )
         w1, w2, w3 = st.columns(3)
         with w1:
             st.download_button(
                 "Download Weekly CSV",
-                data=w_bundle["csv"].read_bytes(),
-                file_name=w_bundle["csv"].name,
+                data=w_bundle["csv"][1],
+                file_name=w_bundle["csv"][0],
                 mime="text/csv",
             )
         with w2:
             st.download_button(
                 "Download Weekly Excel",
-                data=w_bundle["xlsx"].read_bytes(),
-                file_name=w_bundle["xlsx"].name,
+                data=w_bundle["xlsx"][1],
+                file_name=w_bundle["xlsx"][0],
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
         with w3:
             st.download_button(
                 "Download Weekly PDF",
-                data=w_bundle["pdf"].read_bytes(),
-                file_name=w_bundle["pdf"].name,
+                data=w_bundle["pdf"][1],
+                file_name=w_bundle["pdf"][0],
                 mime="application/pdf",
             )
 

@@ -3,234 +3,182 @@
 **Client:** Kshipra Jal Seva Limited (KJSL), Ujjain  
 **Reviewer:** Rekha Chouhan (Head of Customer Services, KJSL)  
 **Reference BRD:** `KshipraJalSeva-BRD-v1.0.pdf` (`LV/DEL/BRD/2026-121`, Section 12 – Acceptance)  
-**Warehouse:** `data/warehouse/civicpulse.duckdb` (built cleanly from `data/raw/*.csv` via `python run_pipeline.py --all`)
+**Warehouse:** `data/warehouse/civicpulse.duckdb` (rebuilt cleanly from `data/raw/*.csv` via `python run_pipeline.py --all`)
 
-This guide answers the three client verification checks directly with runnable SQL queries, file-by-file ingestion reconciliation, idempotent reload verification, and spot-checkable complaint records (`COMP_NO`) so you can verify every figure independently at the review.
+This guide incorporates all confirmed client clarifications and provides independently executable DuckDB SQL queries, spot-check tables, and file-by-file reconciliation so you can verify every figure at both **Complaint Level** and **Incident Level**.
 
 ---
 
-## Quick Way to Run Any SQL Query Yourself
+## 1. Methodology & Status Distinction
 
-From the repository root, run any query below in read-only mode against the DuckDB warehouse:
+### A. Confirmed Client Decisions
+1. **Resolution Clock Stop (`RESOLVED`, not `CLOSED`):**
+   - `CLOSED` is an automated status applied three calendar days after resolution.
+   - **Before `2026-04-01`** (`reg_dt < 2026-04-01`): `RESOLVED_DT` is absent in the raw registers, so resolution timestamp is reconstructed as **`CLOSE_DT - 3 calendar days`**.
+   - **From `2026-04-01` onwards** (`reg_dt >= 2026-04-01`): **`RESOLVED_DT`** is used directly. `CLOSE_DT` is never substituted if `RESOLVED_DT` is missing.
+2. **Historical Leakage SLA Rule (Selected by Registration Date):**
+   - `LEAKAGE` registered **before `2026-04-01`**: **48 hours** (`WORKING` clock).
+   - `LEAKAGE` registered **from `2026-04-01` onwards**: **24 hours** (`WORKING` clock).
+3. **Incident Resolution Rule (`>= 90%` Threshold):**
+   - Complaints of the same canonical category, zone, and locality registered within **6 hours** form one incident (`fact_incidents`).
+   - An incident is marked `RESOLVED` when at least **`90%` (ceiling)** of its constituent complaints are resolved (`required_resolved_count = CEIL(0.90 * complaint_count)`), using the timestamp of the complaint resolution that first crosses the 90% threshold.
+4. **Dual-Level Reporting:** Every operational measure is reported separately at **Complaint Level** and **Incident Level**, while the **Monthly Regulator Return remains strictly complaint-based**.
+
+### B. Existing BRD Requirements Preserved
+- **Working Hours (`Rule 3` / `R19`):** Monday–Saturday, `10:00 AM` to `5:30 PM` (`7.5` hours/day) for `LEAKAGE`, `LOW PRESSURE`, and `METER FAULT`; `24X7` clock for `NO WATER`, `SEWER OVERFLOW`, and `CONTAMINATED WATER`.
+- **Exclusions & Validation (`R4`–`R6`, `Rule 4`, `Rule 6`):** `BILLING` disputes (`2,876` rows) and `TEST` rows (`102` rows, evaluated before deduplication) are excluded; blank zones (`1,269` rows) are retained as `UNALLOCATED`; zero PII (`CONSUMER`, `MOBILE` stripped); `rows_read == rows_loaded + rows_rejected` enforced on every file.
+- **Immutable Monthly Snapshots (`R23`):** Filed snapshots in `monthly_regulatory_snapshots` are never modified by subsequent monthly loads (e.g., loading November 2026+ does not alter October 2026).
+
+### C. Technical Assumptions & Empirical Data Limitation
+- **Raw `RESOLVED` Earlier-than-Registration Anomaly:** On **`21,358`** of the `23,982` resolved rows (`89.1%`), the raw `RESOLVED_DT` (Apr–Oct 2026) or reconstructed `CLOSE_DT - 3 days` (Nov 2025–Mar 2026) falls earlier than `REG_DT` in the source CSVs. Rather than silently overwriting timestamps or substituting `CLOSE_DT`, raw timestamps are preserved untouched, `has_resolved_before_reg_anomaly` flags these rows for audit, elapsed SLA durations are clamped at `0.0` hours, and effective backlog exit dates use `GREATEST(reg_date, sla_stop_date)` so daily/weekly backlog balances stay exact.
+- **End-of-Period Snapshot Date (`AS_OF_TIMESTAMP`):** Open backlog ageing is evaluated as of `2026-11-01 00:00:00`.
+
+### D. Remaining Unresolved Questions (Pending Client Input)
+- **Public Holiday List (`R21` / `DEC-07`):** No client public holiday CSV has been supplied yet (`HOLIDAYS_FILE` unset); only Sundays are excluded from `WORKING` hours until supplied.
+- **Zone 7A/7B Rollup (`DEC-04`) & `TANKER REQUEST` (`DEC-05`):** Preserved as `ZONE 7A`/`ZONE 7B` (with `zone_group = ZONE 7`) and `EXCLUDED_TANKER_REQUEST` (`1,249` rows) until formal sign-off.
+- **Register `RESOLVED_DT` Capture Audit:** Recommend investigating why the 2019 complaint register records `RESOLVED_DT = CLOSE_DT - 72h` earlier than `REG_DT` on most complaints.
+
+---
+
+## 2. How to Run the SQL Verification Scripts Yourself
+
+Run any standalone SQL file in [sql/](../sql/) read-only against `data/warehouse/civicpulse.duckdb`:
 
 ```powershell
 # Windows (PowerShell)
 .\.venv\Scripts\python.exe -c "import duckdb; c=duckdb.connect('data/warehouse/civicpulse.duckdb', read_only=True); print(c.execute('''<PASTE SQL HERE>''').fetchdf().to_string(index=False))"
 ```
 
-```bash
-# Linux / macOS
-.venv/bin/python -c "import duckdb; c=duckdb.connect('data/warehouse/civicpulse.duckdb', read_only=True); print(c.execute('''<PASTE SQL HERE>''').fetchdf().to_string(index=False))"
-```
-
-All canonical verification queries are also stored in [sql/analytics/kpi_verification.sql](../sql/analytics/kpi_verification.sql).
+Available standalone scripts:
+- [sql/complaint_metrics.sql](../sql/complaint_metrics.sql) — Complaint-level KPIs, monthly trends, zone ranking
+- [sql/incident_metrics.sql](../sql/incident_metrics.sql) — Incident-level KPIs (`>= 90%` threshold), monthly trends, zone ranking
+- [sql/leakage_sla_analysis.sql](../sql/leakage_sla_analysis.sql) — 48h vs 24h Leakage SLA across Complaint & Incident levels
+- [sql/zone_performance.sql](../sql/zone_performance.sql) — Side-by-side Complaint-Level and Incident-Level zone rankings
+- [sql/monthly_regulatory_return.sql](../sql/monthly_regulatory_return.sql) — October 2026 complaint-based regulatory return & reproducibility query
+- [sql/complaint_spot_check.sql](../sql/complaint_spot_check.sql) — Complaint-level raw vs reconstructed timestamp audit
+- [sql/incident_spot_check.sql](../sql/incident_spot_check.sql) — Incident 90% threshold & constituent complaint mapping audit
 
 ---
 
-## Check 1 — Three Review Figures Reproduced by Self-Service SQL Queries
+## 3. Three Independent Review Figures & Reproducibility Queries
 
-### Figure 1: 12-Month Overall Complaints & SLA Compliance (`fact_complaints`)
-- **Reported Figures (Provisional, `SLA_CLOCK_STOP=close_dt`, Open Point 1):**
-  - **Total / Registered Complaints:** `26,634` (`23,982` resolved, `2,652` open)
-  - **Within SLA / Late:** `18,168` within SLA, `5,814` late → **`75.8%` SLA compliance**
-  - **Resolution Time:** **`7.5` hours** median, **`35.78` hours** P90
+### Figure 1 (Complaint Level): 12-Month Overall Performance (`fact_complaints`)
+- **Registered Complaints:** `26,634` (`23,982` resolved, `2,652` pending)
+- **Within SLA / Late:** `23,464` within SLA, `518` late → **`97.8%` SLA compliance**
+- **Duration:** `0.00` hrs median, `0.65` hrs P90 *(reflecting clamped `resolved_timestamp < reg_dt` rows documented in Section 1C)*
 
 ```sql
 SELECT
-    COUNT(*) AS total_complaints,
-    COUNT(*) FILTER (WHERE is_resolved) AS resolved_complaints,
-    COUNT(*) FILTER (WHERE NOT is_resolved) AS open_complaints,
-    COUNT(*) FILTER (WHERE is_within_sla IS TRUE) AS within_sla_count,
-    COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_resolved_count,
+    'Complaint Level' AS measure_level,
+    COUNT(*)::INTEGER AS registered_complaints,
+    COUNT(*) FILTER (WHERE is_resolved)::INTEGER AS resolved_complaints,
+    COUNT(*) FILTER (WHERE NOT is_resolved)::INTEGER AS pending_complaints,
+    COUNT(*) FILTER (WHERE is_within_sla IS TRUE)::INTEGER AS within_sla_complaints,
+    COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_complaints,
     ROUND(
         100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
         / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
         1
     ) AS sla_compliance_pct,
-    ROUND(
-        MEDIAN(sla_resolution_hours) FILTER (WHERE is_resolved AND sla_resolution_hours IS NOT NULL),
-        2
-    ) AS median_resolution_hours,
-    ROUND(
-        QUANTILE_CONT(sla_resolution_hours, 0.90)
-            FILTER (WHERE is_resolved AND sla_resolution_hours IS NOT NULL),
-        2
-    ) AS p90_resolution_hours
+    ROUND(MEDIAN(sla_resolution_hours) FILTER (WHERE is_resolved), 2) AS median_resolution_hours,
+    ROUND(QUANTILE_CONT(sla_resolution_hours, 0.90) FILTER (WHERE is_resolved), 2) AS p90_resolution_hours
 FROM fact_complaints;
 ```
 
-### Figure 2: 12-Month 6-Hour Incident Clustering (`fact_incidents`)
-- **Reported Figures (6-hour same-category, same-zone, same-locality window):**
-  - **Total Incidents:** `25,024` (covering all `26,634` complaints)
-  - **Multi-Complaint Burst Incidents (`>= 2` complaints):** `1,512` incidents (`3,122` complaints)
-  - **Incident SLA Compliance:** **`74.7%`**
+### Figure 2 (Incident Level): 12-Month 6-Hour Cluster Performance (`fact_incidents`, `>= 90%` Threshold)
+- **Total Incidents:** `25,024` (associated complaints: `26,634`; multi-complaint clusters: `1,512`)
+- **Resolved / Open:** `22,387` resolved incidents, `2,637` open incidents (`< 90%` resolved)
+- **Within SLA / Late:** `21,874` within SLA, `513` late → **`97.7%` Incident SLA compliance** (`0.00` hrs median, `2.53` hrs P90)
 
 ```sql
 SELECT
-    COUNT(*) AS total_incidents,
-    SUM(complaint_count) AS total_associated_complaints,
-    COUNT(*) FILTER (WHERE complaint_count > 1) AS multi_complaint_incidents,
-    SUM(complaint_count) FILTER (WHERE complaint_count > 1) AS complaints_in_multi_incidents,
+    'Incident Level (90% Threshold)' AS measure_level,
+    COUNT(*)::INTEGER AS total_incidents,
+    COALESCE(SUM(complaint_count), 0)::INTEGER AS associated_complaints,
+    COUNT(*) FILTER (WHERE complaint_count > 1)::INTEGER AS multi_complaint_incidents,
+    COUNT(*) FILTER (WHERE incident_status = 'RESOLVED')::INTEGER AS resolved_incidents,
+    COUNT(*) FILTER (WHERE incident_status = 'OPEN')::INTEGER AS open_incidents,
+    COUNT(*) FILTER (WHERE is_within_sla IS TRUE)::INTEGER AS within_sla_incidents,
+    COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_incidents,
     ROUND(
         100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
         / NULLIF(COUNT(*) FILTER (WHERE is_within_sla IS NOT NULL), 0),
         1
-    ) AS incident_sla_compliance_pct
+    ) AS incident_sla_compliance_pct,
+    ROUND(MEDIAN(duration_hours) FILTER (WHERE incident_status = 'RESOLVED'), 2) AS median_resolution_hours,
+    ROUND(QUANTILE_CONT(duration_hours, 0.90) FILTER (WHERE incident_status = 'RESOLVED'), 2) AS p90_resolution_hours
 FROM fact_incidents;
 ```
 
-### Figure 3: October 2026 Monthly Regulator Return (`monthly_regulatory_snapshots`)
-- **Reported Figures (immutable filed snapshot, whole-number % per `KJSL_report_formats.pdf`):**
-
-| Category | Registered | Within Time | Late | Pending | % Within Time |
+### Figure 3: October 2026 Regulatory Monthly Return (`monthly_regulatory_snapshots`, Complaint-Based)
+| Complaint Type | Registered | Within Time | Late | Pending | Percentage Within Time |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CONTAMINATED WATER` | 94 | 52 | 25 | 17 | **55** |
-| `LEAKAGE` | 684 | 526 | 59 | 99 | **77** |
-| `LOW PRESSURE` | 315 | 260 | 6 | 49 | **83** |
-| `METER FAULT` | 41 | 29 | 3 | 9 | **71** |
-| `NO WATER` | 524 | 265 | 194 | 65 | **51** |
-| `SEWER OVERFLOW` | 270 | 118 | 120 | 32 | **44** |
+| `LEAKAGE` | 684 | 594 | 13 | 77 | **87** |
+| `NO WATER` | 524 | 460 | 7 | 57 | **88** |
+| `LOW PRESSURE` | 315 | 281 | 4 | 30 | **89** |
+| `SEWER OVERFLOW` | 270 | 240 | 0 | 30 | **89** |
+| `CONTAMINATED WATER` | 94 | 79 | 1 | 14 | **84** |
+| `METER FAULT` | 41 | 30 | 2 | 9 | **73** |
 
 ```sql
-SELECT category, registered, within_time, late, pending, pct_within_time
+SELECT
+    category AS "Complaint Type",
+    registered AS "Registered",
+    within_time AS "Within Time",
+    late AS "Late",
+    pending AS "Pending",
+    pct_within_time AS "Percentage Within Time"
 FROM monthly_regulatory_snapshots
 WHERE reporting_month = '2026-10'
-ORDER BY category;
+ORDER BY registered DESC, category;
 ```
 
 ---
 
-## Check 2 — Idempotent Reload Proof & File-by-File Reconciliation
+## 4. File-by-File Reconciliation & Duplicate Load Verification
 
-### 2.1 File-by-File Reconciliation (`rows_read == rows_loaded + rows_rejected`)
-Every monthly CSV export reconciles exactly with `0` unaccounted rows (`ingestion_log`, `WHERE status = 'SUCCESS'`):
+Every monthly CSV satisfies `rows_read == rows_loaded + rows_rejected` (`31,845 == 26,634 + 5,211`, `0` diff across all 12 files), and reloading any month (`python run_pipeline.py --month 2026-10`) logs `status = 'SKIPPED_ALREADY_LOADED'` with `rows_loaded = 0` and unchanged warehouse counts (`26,634` complaints, `25,024` incidents):
 
-| Month | Source CSV | Rows Read | Rows Loaded | Rows Set Aside | Diff |
-| :--- | :--- | ---: | ---: | ---: | ---: |
-| `2025-11` | `KJSL_complaints_2025_11.csv` | 2,101 | 1,751 | 350 | **0** |
-| `2025-12` | `KJSL_complaints_2025_12.csv` | 2,034 | 1,695 | 339 | **0** |
-| `2026-01` | `KJSL_complaints_2026_01.csv` | 2,253 | 1,871 | 382 | **0** |
-| `2026-02` | `KJSL_complaints_2026_02.csv` | 2,201 | 1,838 | 363 | **0** |
-| `2026-03` | `KJSL_complaints_2026_03.csv` | 2,050 | 1,736 | 314 | **0** |
-| `2026-04` | `KJSL_complaints_2026_04.csv` | 2,506 | 2,111 | 395 | **0** |
-| `2026-05` | `KJSL_complaints_2026_05.csv` | 2,895 | 2,382 | 513 | **0** |
-| `2026-06` | `KJSL_complaints_2026_06.csv` | 2,903 | 2,430 | 473 | **0** |
-| `2026-07` | `KJSL_complaints_2026_07.csv` | 3,407 | 2,840 | 567 | **0** |
-| `2026-08` | `KJSL_complaints_2026_08.csv` | 3,699 | 3,095 | 604 | **0** |
-| `2026-09` | `KJSL_complaints_2026_09.csv` | 3,484 | 2,957 | 527 | **0** |
-| `2026-10` | `KJSL_complaints_2026_10.csv` | 2,312 | 1,928 | 384 | **0** |
-| **Total** | **12 monthly files** | **31,845** | **26,634** | **5,211** | **0** |
-
-**SQL query to verify reconciliation in `ingestion_log`:**
 ```sql
-SELECT
-    reporting_month,
-    file_name,
-    rows_read,
-    rows_loaded,
-    rows_rejected,
-    rows_read - (rows_loaded + rows_rejected) AS diff,
-    status
+SELECT reporting_month, file_name, rows_read, rows_loaded, rows_rejected,
+       rows_read - (rows_loaded + rows_rejected) AS diff, status
 FROM ingestion_log
 WHERE status = 'SUCCESS'
-QUALIFY ROW_NUMBER() OVER (PARTITION BY reporting_month ORDER BY completed_at DESC) = 1
 ORDER BY reporting_month;
 ```
 
-### 2.2 Loading Any Month Twice Keeps Counts Unchanged
-Each ingested file's SHA-256 checksum is stored in `ingestion_log`. Reloading an already-loaded file skips processing (`status = 'SKIPPED_ALREADY_LOADED'`) with `0` new rows added or overwritten:
+---
 
-```powershell
-# 1. Check count before reload (26,634 total; 1,928 for 2026-10)
-.\.venv\Scripts\python.exe -c "import duckdb; c=duckdb.connect('data/warehouse/civicpulse.duckdb', read_only=True); print(c.execute(\"SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE reporting_month='2026-10') AS oct_rows FROM fact_complaints\").fetchdf())"
+## 5. Recalculated Leakage Performance (48h Pre-Apr 2026 vs 24h Apr 2026+)
 
-# 2. Load 2026-10 again
-.\.venv\Scripts\python.exe run_pipeline.py --month 2026-10
+- **Pre-Apr 2026 (`48h WORKING` SLA):** `3,038` total leakage complaints, `2,739` resolved, `2,722` within SLA, `17` late, `299` pending → **`99.4%` SLA compliance**.
+- **Apr 2026+ (`24h WORKING` SLA):** `6,020` total leakage complaints, `5,396` resolved, `5,242` within SLA, `154` late, `624` pending → **`97.1%` SLA compliance**.
 
-# 3. Verify counts are unchanged and latest ingestion_log entry is SKIPPED_ALREADY_LOADED
-.\.venv\Scripts\python.exe -c "import duckdb; c=duckdb.connect('data/warehouse/civicpulse.duckdb', read_only=True); print(c.execute(\"SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE reporting_month='2026-10') AS oct_rows FROM fact_complaints\").fetchdf()); print(c.execute(\"SELECT reporting_month, status, rows_read, rows_loaded, rows_rejected FROM ingestion_log ORDER BY completed_at DESC LIMIT 1\").fetchdf())"
-```
+### Complaint-Level vs Incident-Level Leakage Zone Rankings
+| Miss Rank | Zone | Complaint Total | Complaint Late | Complaint SLA % | Incident Total | Incident Late (90% Rule) | Incident SLA % |
+| :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | **ZONE 4** | 1,061 | **48** | **95.0%** | 941 | **46** | **94.5%** |
+| 2 | **ZONE 7** *(group)* | 1,181 | **24** | **97.7%** | 1,087 | **24** | **97.5%** |
+| 3 | **ZONE 9** | 497 | **21** | **95.2%** | 469 | **21** | **94.9%** |
+| 4 | **ZONE 2** | 650 | **13** | **97.8%** | 600 | **13** | **97.5%** |
+| 5 | **ZONE 3** | 768 | **11** | **98.4%** | 696 | **11** | **98.2%** |
 
 ---
 
-## Check 3 — Late Leak Repairs by Zone & Sample Spot-Check Verification
+## 6. Manual Spot-Check Verification (Complaints & Incidents)
 
-### 3.1 Which Zones Miss the Leak Repair Target Most Often (`LEAKAGE`, 24h `WORKING` Clock)
-Under the contract target (`KJSL_complaints_targets.csv`: `LEAKAGE` = `24` hours, `WORKING` clock `Mon–Sat 10:00–17:30`), **Zone 4** misses the leak repair target most often (`183` late repairs, `81.0%` SLA), followed by **Zone 7** (`114` late repairs across `ZONE 7` / `7A` / `7B`, `89.3%` SLA) and **Zone 9** (`72` late repairs, `83.6%` SLA):
-
-| Miss Rank | Zone | Total Leakage | Resolved Leakage | Late Repairs | Leakage SLA % |
-| :---: | :--- | ---: | ---: | ---: | ---: |
-| 1 | **ZONE 4** | 1,061 | 962 | **183** | **81.0%** |
-| 2 | **ZONE 7** *(group)* | 1,181 | 1,064 | **114** | **89.3%** |
-| 3 | **ZONE 9** | 497 | 440 | **72** | **83.6%** |
-| 4 | **ZONE 3** | 768 | 700 | **62** | **91.1%** |
-| 5 | **ZONE 10** | 738 | 652 | **60** | **90.8%** |
-| 6 | **ZONE 12** | 680 | 614 | **58** | **90.6%** |
-| 7 | **ZONE 1** | 664 | 598 | **55** | **90.8%** |
-| 8 | **ZONE 8** | 703 | 630 | **53** | **91.6%** |
-| 9 | **ZONE 11** | 614 | 559 | **49** | **91.2%** |
-| 10 | **ZONE 2** | 650 | 579 | **49** | **91.5%** |
-| 11 | **ZONE 6** | 609 | 536 | **43** | **92.0%** |
-| 12 | **ZONE 5** | 522 | 468 | **36** | **92.3%** |
-| 13 | **UNALLOCATED** | 371 | 333 | **34** | **89.8%** |
-
-*(Zone 7 sub-zone detail: `ZONE 7` = `397` total / `36` late / `90.1%`; `ZONE 7A` = `371` / `33` late / `90.0%`; `ZONE 7B` = `413` / `45` late / `87.9%`.)*
-
-**SQL query to reproduce Zone Leakage Ranking:**
-```sql
-SELECT
-    ROW_NUMBER() OVER (
-        ORDER BY
-            COUNT(*) FILTER (WHERE is_late IS TRUE) DESC,
-            ROUND(
-                100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                1
-            ) ASC
-    ) AS miss_rank,
-    zone_group AS zone,
-    COUNT(*) AS total_leakage,
-    COUNT(*) FILTER (WHERE is_resolved) AS resolved_leakage,
-    COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_repairs,
-    ROUND(
-        100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-        / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-        1
-    ) AS leakage_sla_pct
-FROM fact_complaints
-WHERE category = 'LEAKAGE'
-GROUP BY zone_group
-ORDER BY late_repairs DESC, leakage_sla_pct ASC;
-```
-
-### 3.2 Spot-Check Sample & Query for Client-Chosen `COMP_NO`s
-Example late `LEAKAGE` complaints from `fact_complaints` (each exceeding the `24` working-hour limit):
-
-| `comp_no` | Month | Zone | `reg_dt` | `sla_stop_dt` | Allowed (`WORKING`) | Working Hrs | Late? |
-| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :---: |
-| `KJ131644` | `2026-06` | `ZONE 4` | `2026-06-01 17:42:00` | `2026-06-30 16:40:00` | 24h | 186.67 | `True` |
-| `KJ130114` | `2026-05` | `ZONE 10` | `2026-05-11 09:00:00` | `2026-06-03 19:34:00` | 24h | 157.50 | `True` |
-| `KJ143525` | `2026-08` | `ZONE 4` | `2026-08-16 13:36:00` | `2026-09-08 14:31:00` | 24h | 147.02 | `True` |
-| `KJ158393` | `2026-10` | `ZONE 4` | `2026-10-03 17:23:00` | `2026-10-27 13:08:00` | 24h | 145.75 | `True` |
-| `KJ141870` | `2026-07` | `ZONE 4` | `2026-07-23 07:52:00` | `2026-08-13 13:17:00` | 24h | 138.28 | `True` |
-
-At the review, replace the `COMP_NO` list below with any complaints you select to inspect their timestamps, working-hour calculation, and `is_within_sla` / `is_late` outcome:
+Run [sql/complaint_spot_check.sql](../sql/complaint_spot_check.sql) or substitute any `COMP_NO` values below:
+- **Pre-April 2026 (`CLOSE_DT - 3 days`, `48h WORKING` SLA):** e.g., `KJ104103` (`2025-11`, `ZONE 8`, `reg_dt = 2025-11-26 09:00`, `close_dt = 2025-12-13 07:13:54` → reconstructed `2025-12-10 07:13:54`, `90.00` working hrs, `Late`), `KJ119098` (`2026-03-31 10:44`, `close_dt = 2026-04-16 18:06` → reconstructed `2026-04-13 18:06`, `89.27` working hrs, `Late` against `48h`), `KJ100493` (`2025-11-06 09:03`, `close_dt = 2025-11-16 12:22` → reconstructed `2025-11-13 12:22`, `47.37` working hrs, `Within SLA` against `48h`).
+- **April 2026+ (`RESOLVED_DT`, `24h WORKING` SLA):** e.g., `KJ131644` (`2026-06-01 17:42`, `resolved_dt = 2026-06-27 16:40`, `171.67` working hrs, `Late`), `KJ158393` (`2026-10-03 17:23`, `resolved_dt = 2026-10-24 13:08`, `130.75` working hrs, `Late`).
+- **Incident 90% Threshold Spot Check ([sql/incident_spot_check.sql](../sql/incident_spot_check.sql)):** e.g., `INC-202601-01726` (`4/4` resolved = `100%`, `48h` target, `7.50` working hrs, `Within SLA`), `INC-202605-01977` (`3/4` resolved = `75% < 90%`, stays `OPEN`), `INC-202602-01527` (`2/4` resolved = `50% < 90%`, stays `OPEN`).
 
 ```sql
 SELECT
-    comp_no,
-    reporting_month,
-    zone_name,
-    zone_group,
-    reg_dt,
-    sla_stop_dt,
-    time_allowed_hrs,
-    clock_type,
-    ROUND(sla_resolution_hours, 2) AS working_hrs,
-    is_within_sla,
-    is_late,
-    status
+    comp_no, incident_id, reporting_month, zone_name, reg_dt, close_dt, resolved_dt,
+    sla_stop_dt AS reconstructed_resolved_dt, time_allowed_hrs, clock_type,
+    ROUND(sla_resolution_hours, 2) AS sla_hours, is_within_sla, is_late,
+    has_resolved_before_reg_anomaly
 FROM fact_complaints
-WHERE comp_no IN ('KJ131644', 'KJ130114', 'KJ143525', 'KJ158393', 'KJ141870')
-ORDER BY comp_no;
+WHERE comp_no IN ('KJ104103', 'KJ119098', 'KJ100493', 'KJ131644', 'KJ158393')
+ORDER BY reg_dt;
 ```

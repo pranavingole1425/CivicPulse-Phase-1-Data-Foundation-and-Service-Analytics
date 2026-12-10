@@ -15,13 +15,13 @@ from src.analytics.backlog_metrics import (
 )
 
 from dashboard.components import (
-    BLUE_PALETTE,
-    PRIMARY_NAVY,
     DashboardFilters,
     apply_blue_theme,
+    get_theme_palette,
     render_active_filter_bar,
     render_info_banner,
     render_kpi_cards,
+    run_cached_query,
 )
 
 
@@ -30,8 +30,9 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
     st.subheader("Backlog Management")
     render_active_filter_bar(filters)
     q = filters.as_query_kwargs()
+    pal = get_theme_palette()
 
-    kpis = get_backlog_kpis(db_path=db_path, **q)
+    kpis = run_cached_query(get_backlog_kpis, db_path=db_path, **q)
     render_kpi_cards(
         [
             {
@@ -92,9 +93,10 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             key="cp_backlog_limit",
         )
 
-    overdue_df = get_overdue_complaints(
-        limit=int(row_limit),
+    overdue_df = run_cached_query(
+        get_overdue_complaints,
         db_path=db_path,
+        limit=int(row_limit),
         ageing_buckets=selected_buckets or None,
         statuses=selected_statuses or None,
         search_text=search_text or None,
@@ -134,9 +136,9 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
             mime="text/csv",
         )
 
-    ageing_df = get_ageing_breakdown(db_path=db_path, **q)
-    zone_pend_df = get_zone_pending_summary(db_path=db_path, **q)
-    daily_df = get_daily_backlog_trend(db_path=db_path, **q)
+    ageing_df = run_cached_query(get_ageing_breakdown, db_path=db_path, **q)
+    zone_pend_df = run_cached_query(get_zone_pending_summary, db_path=db_path, **q)
+    daily_df = run_cached_query(get_daily_backlog_trend, db_path=db_path, **q)
 
     col1, col2 = st.columns(2)
     with col1:
@@ -147,7 +149,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                     x=ageing_df["ageing_bucket"],
                     y=ageing_df["open_complaints"],
                     name="Open",
-                    marker_color=BLUE_PALETTE[1],
+                    marker_color=pal["blue"],
                 )
             )
             fig_age.add_trace(
@@ -155,14 +157,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                     x=ageing_df["ageing_bucket"],
                     y=ageing_df["overdue_complaints"],
                     name="Overdue",
-                    marker_color="#B91C1C",
+                    marker_color=pal["alert"],
                 )
             )
             fig_age.update_layout(barmode="group")
             apply_blue_theme(fig_age, "Complaint Ageing Buckets (Open vs Overdue)")
             fig_age.update_xaxes(title_text="Ageing Bucket")
             fig_age.update_yaxes(title_text="Complaints")
-            st.plotly_chart(fig_age, width="stretch")
+            st.plotly_chart(fig_age, width="stretch", theme=None)
 
     with col2:
         if not zone_pend_df.empty:
@@ -172,7 +174,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                     x=zone_pend_df["zone_name"],
                     y=zone_pend_df["pending_complaints"],
                     name="Pending",
-                    marker_color=PRIMARY_NAVY,
+                    marker_color=pal["navy"],
                 )
             )
             fig_zp.add_trace(
@@ -180,14 +182,14 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                     x=zone_pend_df["zone_name"],
                     y=zone_pend_df["overdue_complaints"],
                     name="Overdue",
-                    marker_color="#B91C1C",
+                    marker_color=pal["alert"],
                 )
             )
             fig_zp.update_layout(barmode="group")
             apply_blue_theme(fig_zp, "Zone-Wise Pending & Overdue Complaints")
             fig_zp.update_xaxes(title_text="Zone")
             fig_zp.update_yaxes(title_text="Complaints")
-            st.plotly_chart(fig_zp, width="stretch")
+            st.plotly_chart(fig_zp, width="stretch", theme=None)
 
     if not daily_df.empty:
         fig_daily = go.Figure()
@@ -197,7 +199,7 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 y=daily_df["closing_backlog"],
                 name="Closing Backlog",
                 mode="lines",
-                line=dict(color=PRIMARY_NAVY, width=2.5),
+                line=dict(color=pal["navy"], width=2.5),
             )
         )
         fig_daily.add_trace(
@@ -206,13 +208,13 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
                 y=daily_df["overdue_complaints"],
                 name="Overdue Backlog",
                 mode="lines",
-                line=dict(color="#B91C1C", width=2),
+                line=dict(color=pal["alert"], width=2),
             )
         )
         apply_blue_theme(fig_daily, "Daily Backlog & Overdue Trend", height=360)
         fig_daily.update_xaxes(title_text="Date")
         fig_daily.update_yaxes(title_text="Complaints")
-        st.plotly_chart(fig_daily, width="stretch")
+        st.plotly_chart(fig_daily, width="stretch", theme=None)
 
     if not zone_pend_df.empty:
         st.markdown("#### Zone Pending & Ageing Summary")

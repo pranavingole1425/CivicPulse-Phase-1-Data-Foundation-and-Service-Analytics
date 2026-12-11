@@ -29,6 +29,8 @@ REQUIRED_PACKAGES = (
     "pytest",
     "dotenv",
     "pydantic",
+    "fastapi",
+    "uvicorn",
 )
 
 EXPECTED_DIRECTORIES = (

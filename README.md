@@ -44,6 +44,7 @@ python3 -m venv .venv
 | **Warehouse (DuckDB + Parquet)** | `src/database/connection.py`, `src/database/create_tables.py`, `sql/*.sql` | PII-free star schema (`fact_complaints`, `fact_incidents`, `dim_category`, `dim_zone`, `dim_calendar`, `daily_service_metrics`) |
 | **Central Analytics** | `src/analytics/*.py` | Single-definition SQL KPIs for complaints, SLAs, 6-hour incidents, open backlog/ageing, and data quality |
 | **Reporting** | `src/reporting/monthly_return.py`, `weekly_report.py`, `findings_report.py` | Immutable monthly regulatory snapshots (CSV/XLSX/PDF), weekly zone status reports with burst-main remarks, and Management Findings Report (6 charts) |
+| **FastAPI Service** | `src/api/app.py`, `src/api/routers/*.py` | PII-free REST API (`/health`, `/ready`, `/api/v1/{complaints,sla,backlog,incidents,reports}/*`, OpenAPI `/docs`) served via Uvicorn |
 | **Streamlit Dashboard** | `dashboard/app.py`, `dashboard/pages/*.py`, `dashboard/components/*.py` | 8 interactive blue/white enterprise pages + Mobile Zone Engineer Overdue View |
 
 ---
@@ -156,9 +157,15 @@ Open `http://localhost:8501` in your browser. Append `?mobile=1&zone=ZONE+4` to 
 docker build -t civicpulse-pipeline .
 docker run --rm -v "$(pwd)/data:/app/data" -v "$(pwd)/logs:/app/logs" -v "$(pwd)/reports:/app/reports" civicpulse-pipeline
 
-# Launch Streamlit dashboard via Docker Compose on port 8501
+# Launch FastAPI REST service & Streamlit dashboard via Docker Compose (ports 8000 & 8501)
 docker compose build
 docker compose up -d
+```
+
+To run the FastAPI service directly in local development (without Docker):
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn src.api.app:app --host 0.0.0.0 --port 8000
+# OpenAPI interactive docs: http://localhost:8000/docs
 ```
 
 On Windows PowerShell, use `${PWD}\data:/app/data`, `${PWD}\logs:/app/logs`, and `${PWD}\reports:/app/reports` for volume mounts.

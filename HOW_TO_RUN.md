@@ -123,12 +123,19 @@ docker build -t civicpulse-pipeline .
 docker run --rm -v "$(pwd)/data:/app/data" -v "$(pwd)/logs:/app/logs" -v "$(pwd)/reports:/app/reports" civicpulse-pipeline
 ```
 
-### Run the Streamlit Dashboard via Docker Compose
+### Run the FastAPI Service & Streamlit Dashboard via Docker Compose
 ```bash
 docker compose build
 docker compose up -d
 ```
-Access the containerized dashboard at **`http://localhost:8501`**.
+Access the containerized services at:
+- **FastAPI REST API & Swagger Docs:** `http://localhost:8000/docs` (`/health`, `/ready`, `/api/v1/*`)
+- **Streamlit Dashboard:** `http://localhost:8501`
+
+To run the FastAPI server directly without Docker:
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn src.api.app:app --host 0.0.0.0 --port 8000
+```
 
 ---
 

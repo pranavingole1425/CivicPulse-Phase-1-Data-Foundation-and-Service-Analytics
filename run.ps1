@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("help", "pipeline", "run", "check-db", "test", "lint", "format", "docker-build", "docker-run")]
+    [ValidateSet("help", "pipeline", "api", "run", "check-db", "test", "lint", "format", "docker-build", "docker-run")]
     [string]$Task = "pipeline"
 )
 
@@ -35,6 +35,7 @@ switch ($Task) {
     "help" {
         Write-Host "CivicPulse PowerShell task runner targets:"
         Write-Host "  .\run.ps1 pipeline     - Run the staged pipeline (run_pipeline.py)"
+        Write-Host "  .\run.ps1 api          - Start the FastAPI server (port 8000)"
         Write-Host "  .\run.ps1 run          - Run the Week 1 pipeline stub (scripts/run_pipeline.py)"
         Write-Host "  .\run.ps1 check-db     - Verify DuckDB connectivity (scripts/check_database.py)"
         Write-Host "  .\run.ps1 test         - Run Pytest suite"
@@ -44,6 +45,7 @@ switch ($Task) {
         Write-Host "  .\run.ps1 docker-run   - Run pipeline inside Docker container"
     }
     "pipeline"     { Invoke-Checked { & $PythonExe (Join-Path $PSScriptRoot "run_pipeline.py") } }
+    "api"          { Invoke-Checked { & $PythonExe -m uvicorn src.api.app:app --host 0.0.0.0 --port 8000 } }
     "run"          { Invoke-Checked { & $PythonExe (Join-Path $PSScriptRoot "scripts\run_pipeline.py") } }
     "check-db"     { Invoke-Checked { & $PythonExe (Join-Path $PSScriptRoot "scripts\check_database.py") } }
     "test"         { Invoke-Checked { & $PythonExe -m pytest -v } }

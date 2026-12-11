@@ -26,6 +26,11 @@ pydantic==2.14.4
 streamlit==1.68.0
 plotly==7.2.0
 
+# REST API & ASGI Deployment
+fastapi==0.166.0
+uvicorn==0.55.0
+httpx==0.29.0
+
 # Report Exports (Excel & PDF)
 openpyxl==3.1.5
 fpdf2==2.9.0

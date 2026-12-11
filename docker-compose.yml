@@ -1,4 +1,61 @@
+x-civicpulse-env: &civicpulse-env
+  APP_NAME: ${APP_NAME:-CivicPulse}
+  APP_ENV: ${APP_ENV:-production}
+  APP_DEBUG: ${APP_DEBUG:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  DUCKDB_PATH: ${DUCKDB_PATH:-/app/data/warehouse/civicpulse.duckdb}
+  DATA_RAW_DIR: ${DATA_RAW_DIR:-/app/data/raw}
+  DATA_STAGING_DIR: ${DATA_STAGING_DIR:-/app/data/staging}
+  DATA_VALIDATED_DIR: ${DATA_VALIDATED_DIR:-/app/data/validated}
+  DATA_REJECTED_DIR: ${DATA_REJECTED_DIR:-/app/data/rejected}
+  DATA_PROCESSED_DIR: ${DATA_PROCESSED_DIR:-/app/data/processed}
+  PARQUET_DIR: ${PARQUET_DIR:-/app/data/processed}
+  TARGETS_FILE: ${TARGETS_FILE:-/app/data/raw/KJSL_complaints_targets.csv}
+  LOG_DIR: ${LOG_DIR:-/app/logs}
+  APP_LOG_FILE: ${APP_LOG_FILE:-/app/logs/civicpulse_app.log}
+  INGESTION_LOG_DIR: ${INGESTION_LOG_DIR:-/app/logs/ingestion}
+  REPORTS_DIR: ${REPORTS_DIR:-/app/reports}
+  SNAPSHOTS_DIR: ${SNAPSHOTS_DIR:-/app/reports/regulatory/snapshots}
+  API_HOST: ${API_HOST:-0.0.0.0}
+  API_PORT: ${API_PORT:-8000}
+  API_WORKERS: ${API_WORKERS:-1}
+  API_CORS_ORIGINS: ${API_CORS_ORIGINS:-*}
+  STREAMLIT_SERVER_PORT: ${STREAMLIT_SERVER_PORT:-8501}
+  SLA_CLOCK_STOP: ${SLA_CLOCK_STOP:-resolved_dt_client}
+  INCIDENT_WINDOW_HOURS: ${INCIDENT_WINDOW_HOURS:-6.0}
+  INCIDENT_RESOLUTION_RULE: ${INCIDENT_RESOLUTION_RULE:-threshold_90_pct}
+  INCIDENT_RESOLUTION_THRESHOLD: ${INCIDENT_RESOLUTION_THRESHOLD:-0.90}
+  CONTAMINATED_WATER_CLOCK: ${CONTAMINATED_WATER_CLOCK:-24X7}
+  INCLUDE_TANKER_REQUESTS: ${INCLUDE_TANKER_REQUESTS:-false}
+  NORMALIZE_SEPTEMBER_UTC_OFFSET: ${NORMALIZE_SEPTEMBER_UTC_OFFSET:-true}
+  ROLLUP_ZONE7_SUBZONES: ${ROLLUP_ZONE7_SUBZONES:-false}
+  AS_OF_TIMESTAMP: ${AS_OF_TIMESTAMP:-2026-11-01 00:00:00}
+
+x-civicpulse-volumes: &civicpulse-volumes
+  - ./data:/app/data
+  - ./logs:/app/logs
+  - ./reports:/app/reports
+  - ./config:/app/config
+
 services:
+  civicpulse-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: civicpulse-api
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment: *civicpulse-env
+    volumes: *civicpulse-volumes
+    command: ["uvicorn", "src.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
   civicpulse:
     build:
       context: .
@@ -6,36 +63,7 @@ services:
     container_name: civicpulse-app
     ports:
       - "${STREAMLIT_SERVER_PORT:-8501}:8501"
-    environment:
-      APP_NAME: ${APP_NAME:-CivicPulse}
-      APP_ENV: ${APP_ENV:-development}
-      APP_DEBUG: ${APP_DEBUG:-false}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      DUCKDB_PATH: ${DUCKDB_PATH:-/app/data/warehouse/civicpulse.duckdb}
-      DATA_RAW_DIR: ${DATA_RAW_DIR:-/app/data/raw}
-      DATA_STAGING_DIR: ${DATA_STAGING_DIR:-/app/data/staging}
-      DATA_VALIDATED_DIR: ${DATA_VALIDATED_DIR:-/app/data/validated}
-      DATA_REJECTED_DIR: ${DATA_REJECTED_DIR:-/app/data/rejected}
-      DATA_PROCESSED_DIR: ${DATA_PROCESSED_DIR:-/app/data/processed}
-      PARQUET_DIR: ${PARQUET_DIR:-/app/data/processed}
-      TARGETS_FILE: ${TARGETS_FILE:-/app/data/raw/KJSL_complaints_targets.csv}
-      LOG_DIR: ${LOG_DIR:-/app/logs}
-      APP_LOG_FILE: ${APP_LOG_FILE:-/app/logs/civicpulse_app.log}
-      INGESTION_LOG_DIR: ${INGESTION_LOG_DIR:-/app/logs/ingestion}
-      REPORTS_DIR: ${REPORTS_DIR:-/app/reports}
-      SNAPSHOTS_DIR: ${SNAPSHOTS_DIR:-/app/reports/regulatory/snapshots}
-      STREAMLIT_SERVER_PORT: ${STREAMLIT_SERVER_PORT:-8501}
-      SLA_CLOCK_STOP: ${SLA_CLOCK_STOP:-close_dt}
-      INCIDENT_WINDOW_HOURS: ${INCIDENT_WINDOW_HOURS:-6.0}
-      INCIDENT_RESOLUTION_RULE: ${INCIDENT_RESOLUTION_RULE:-last_resolved}
-      INCLUDE_TANKER_REQUESTS: ${INCLUDE_TANKER_REQUESTS:-false}
-      NORMALIZE_SEPTEMBER_UTC_OFFSET: ${NORMALIZE_SEPTEMBER_UTC_OFFSET:-true}
-      ROLLUP_ZONE7_SUBZONES: ${ROLLUP_ZONE7_SUBZONES:-false}
-      AS_OF_TIMESTAMP: ${AS_OF_TIMESTAMP:-2026-11-01 00:00:00}
-    volumes:
-      - ./data:/app/data
-      - ./logs:/app/logs
-      - ./reports:/app/reports
-      - ./config:/app/config
+    environment: *civicpulse-env
+    volumes: *civicpulse-volumes
     command: ["streamlit", "run", "dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
     restart: unless-stopped

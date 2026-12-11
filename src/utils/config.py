@@ -73,6 +73,12 @@ class Settings(BaseModel):
     snapshots_dir: Path = Field(default=PROJECT_ROOT / "reports" / "regulatory" / "snapshots")
     streamlit_server_port: int = Field(default=8501, ge=1, le=65535)
 
+    # REST API deployment settings
+    api_host: str = Field(default="0.0.0.0")
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    api_workers: int = Field(default=1, ge=1)
+    api_cors_origins: str = Field(default="*")
+
     # Configurable business rules aligned with confirmed client clarifications & pending items
     sla_clock_stop: str = Field(default="resolved_dt_client")
     incident_window_hours: float = Field(default=6.0, gt=0.0)
@@ -199,6 +205,10 @@ def load_settings(env_file: Path | str | None = None) -> Settings:
         reports_dir=_env_path("REPORTS_DIR", "reports"),
         snapshots_dir=_env_path("SNAPSHOTS_DIR", "reports/regulatory/snapshots"),
         streamlit_server_port=int(port_raw),
+        api_host=os.getenv("API_HOST", "0.0.0.0").strip() or "0.0.0.0",
+        api_port=int(os.getenv("API_PORT", "8000").strip() or "8000"),
+        api_workers=int(os.getenv("API_WORKERS", "1").strip() or "1"),
+        api_cors_origins=os.getenv("API_CORS_ORIGINS", "*").strip() or "*",
         sla_clock_stop=os.getenv("SLA_CLOCK_STOP", "resolved_dt_client"),
         incident_window_hours=float(window_raw),
         incident_resolution_rule=os.getenv("INCIDENT_RESOLUTION_RULE", "threshold_90_pct"),

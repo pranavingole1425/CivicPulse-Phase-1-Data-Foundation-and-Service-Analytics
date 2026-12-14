@@ -27,6 +27,7 @@ def _reset_pipeline_state() -> Iterator[None]:
             handler.flush()
             handler.close()
     pipeline_logger.handlers.clear()
+    pipeline_logger.propagate = True
 
 
 @pytest.mark.unit

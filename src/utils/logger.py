@@ -84,7 +84,7 @@ def get_logger(
     logger.setLevel(resolved_level)
     logger.propagate = False
 
-    if logger.handlers:
+    if any(getattr(handler, "_civicpulse_handler", False) for handler in logger.handlers):
         return logger
 
     formatter = _build_formatter()
@@ -94,6 +94,7 @@ def get_logger(
     stream_handler.setLevel(resolved_level)
     stream_handler.setFormatter(formatter)
     stream_handler.addFilter(pii_filter)
+    stream_handler._civicpulse_handler = True
     logger.addHandler(stream_handler)
 
     if enable_file_handler:
@@ -108,6 +109,7 @@ def get_logger(
         file_handler.setLevel(resolved_level)
         file_handler.setFormatter(formatter)
         file_handler.addFilter(pii_filter)
+        file_handler._civicpulse_handler = True
         logger.addHandler(file_handler)
 
     return logger

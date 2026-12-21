@@ -6,7 +6,11 @@ from pathlib import Path
 
 import plotly.express as px
 import streamlit as st
-from src.analytics.incident_metrics import get_leakage_incident_ranking
+from src.analytics.incident_metrics import (
+    get_incident_zone_ranking,
+    get_leakage_incident_monthly_trend,
+    get_leakage_incident_ranking,
+)
 from src.analytics.sla_metrics import (
     get_leakage_monthly_zone_trend,
     get_leakage_zone_ranking,
@@ -109,42 +113,88 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         fig_leak.update_traces(texttemplate="%{text:,}", textposition="outside")
         apply_blue_theme(
             fig_leak,
-            "Late Leakage Repairs by Zone (24h Working SLA)",
+            "Late Leakage Repairs by Zone (48h < Apr 2026 / 24h Apr 2026+ Working SLA)",
             height=440,
             show_legend=False,
         )
         st.plotly_chart(fig_leak, width="stretch", theme=None)
 
     st.markdown("#### Complete Zone Performance Ranking (Worst SLA First)")
-    st.dataframe(
-        zone_df,
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "rank_worst_first": "Rank",
-            "zone": "Zone",
-            "total_complaints": st.column_config.NumberColumn("Total", format="%d"),
-            "resolved_complaints": st.column_config.NumberColumn("Resolved", format="%d"),
-            "pending_complaints": st.column_config.NumberColumn("Pending", format="%d"),
-            "overdue_complaints": st.column_config.NumberColumn("Overdue", format="%d"),
-            "within_sla": st.column_config.NumberColumn("Within SLA", format="%d"),
-            "late_resolved": st.column_config.NumberColumn("Late Resolved", format="%d"),
-            "total_leakage": st.column_config.NumberColumn("Total Leakage", format="%d"),
-            "late_leakage_repairs": st.column_config.NumberColumn("Late Leakage", format="%d"),
-            "sla_compliance_pct": st.column_config.NumberColumn("SLA %", format="%.1f%%"),
-            "leakage_sla_pct": st.column_config.NumberColumn("Leakage SLA %", format="%.1f%%"),
-            "median_resolution_hours": st.column_config.NumberColumn("Median (hrs)", format="%.2f"),
-            "p90_resolution_hours": st.column_config.NumberColumn("P90 (hrs)", format="%.2f"),
-        },
+    z_tab_comp, z_tab_inc = st.tabs(
+        ["Complaint Level Ranking", "Incident Level Ranking (90% Threshold)"]
     )
+    with z_tab_comp:
+        st.dataframe(
+            zone_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "rank_worst_first": "Rank",
+                "zone": "Zone",
+                "total_complaints": st.column_config.NumberColumn("Total", format="%d"),
+                "resolved_complaints": st.column_config.NumberColumn("Resolved", format="%d"),
+                "pending_complaints": st.column_config.NumberColumn("Pending", format="%d"),
+                "overdue_complaints": st.column_config.NumberColumn("Overdue", format="%d"),
+                "within_sla": st.column_config.NumberColumn("Within SLA", format="%d"),
+                "late_resolved": st.column_config.NumberColumn("Late Resolved", format="%d"),
+                "total_leakage": st.column_config.NumberColumn("Total Leakage", format="%d"),
+                "late_leakage_repairs": st.column_config.NumberColumn("Late Leakage", format="%d"),
+                "sla_compliance_pct": st.column_config.NumberColumn("SLA %", format="%.1f%%"),
+                "leakage_sla_pct": st.column_config.NumberColumn("Leakage SLA %", format="%.1f%%"),
+                "median_resolution_hours": st.column_config.NumberColumn(
+                    "Median (hrs)", format="%.2f"
+                ),
+                "p90_resolution_hours": st.column_config.NumberColumn("P90 (hrs)", format="%.2f"),
+            },
+        )
+    with z_tab_inc:
+        inc_zone_df = run_cached_query(get_incident_zone_ranking, db_path=db_path, **q)
+        st.dataframe(
+            inc_zone_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "rank_worst_first": "Rank",
+                "zone": "Zone",
+                "total_incidents": st.column_config.NumberColumn("Incidents", format="%d"),
+                "associated_complaints": st.column_config.NumberColumn(
+                    "Assoc. Complaints", format="%d"
+                ),
+                "resolved_incidents": st.column_config.NumberColumn("Resolved", format="%d"),
+                "open_incidents": st.column_config.NumberColumn("Open", format="%d"),
+                "overdue_incidents": st.column_config.NumberColumn("Overdue", format="%d"),
+                "within_sla_incidents": st.column_config.NumberColumn("Within SLA", format="%d"),
+                "late_incidents": st.column_config.NumberColumn("Late", format="%d"),
+                "sla_compliance_pct": st.column_config.NumberColumn("SLA %", format="%.1f%%"),
+                "total_leakage_incidents": st.column_config.NumberColumn(
+                    "Leakage Incidents", format="%d"
+                ),
+                "late_leakage_incidents": st.column_config.NumberColumn(
+                    "Late Leakage", format="%d"
+                ),
+                "leakage_sla_pct": st.column_config.NumberColumn("Leakage SLA %", format="%.1f%%"),
+                "median_resolution_hours": st.column_config.NumberColumn(
+                    "Median (hrs)", format="%.2f"
+                ),
+                "p90_resolution_hours": st.column_config.NumberColumn("P90 (hrs)", format="%.2f"),
+            },
+        )
 
     st.markdown("#### Leakage Repair Target Trend (48h Pre-Apr 2026 vs 24h Apr 2026+)")
     leak_rank = run_cached_query(get_leakage_zone_ranking, db_path=db_path, **q)
     leak_inc_rank = run_cached_query(get_leakage_incident_ranking, db_path=db_path, **q)
     leak_monthly = run_cached_query(get_leakage_monthly_zone_trend, db_path=db_path, **q)
-    if not leak_inc_rank.empty:
-        st.markdown("##### Incident-Level Leakage Ranking (90% Threshold)")
-        st.dataframe(leak_inc_rank, width="stretch", hide_index=True)
+    leak_inc_monthly = run_cached_query(get_leakage_incident_monthly_trend, db_path=db_path, **q)
+    if not leak_rank.empty or not leak_inc_rank.empty:
+        lr1, lr2 = st.columns(2)
+        with lr1:
+            if not leak_rank.empty:
+                st.markdown("##### Complaint-Level Leakage Ranking")
+                st.dataframe(leak_rank, width="stretch", hide_index=True)
+        with lr2:
+            if not leak_inc_rank.empty:
+                st.markdown("##### Incident-Level Leakage Ranking (90% Threshold)")
+                st.dataframe(leak_inc_rank, width="stretch", hide_index=True)
     if not leak_rank.empty and not leak_monthly.empty:
         focus_zones = st.multiselect(
             "Compare Zones on Monthly Leakage SLA Trend",
@@ -155,22 +205,53 @@ def render(db_path: Path, filters: DashboardFilters) -> None:
         plot_df = (
             leak_monthly[leak_monthly["zone"].isin(focus_zones)] if focus_zones else leak_monthly
         )
-        fig_trend = px.line(
-            plot_df,
-            x="reporting_month",
-            y="leakage_sla_pct",
-            color="zone",
-            markers=True,
-            color_discrete_sequence=pal["palette"],
-            labels={
-                "reporting_month": "Reporting Month",
-                "leakage_sla_pct": "Leakage SLA %",
-                "zone": "Zone",
-            },
-        )
-        apply_blue_theme(fig_trend, "Monthly Leakage SLA Compliance (%) by Zone", height=380)
-        fig_trend.update_yaxes(range=[0, 105])
-        st.plotly_chart(fig_trend, width="stretch", theme=None)
+        tc1, tc2 = st.columns(2)
+        with tc1:
+            fig_trend = px.line(
+                plot_df,
+                x="reporting_month",
+                y="leakage_sla_pct",
+                color="zone",
+                markers=True,
+                color_discrete_sequence=pal["palette"],
+                labels={
+                    "reporting_month": "Reporting Month",
+                    "leakage_sla_pct": "Leakage SLA %",
+                    "zone": "Zone",
+                },
+            )
+            apply_blue_theme(
+                fig_trend, "[Complaint Level] Monthly Leakage SLA (%) by Zone", height=380
+            )
+            fig_trend.update_yaxes(range=[0, 105])
+            st.plotly_chart(fig_trend, width="stretch", theme=None)
+        with tc2:
+            if not leak_inc_monthly.empty:
+                inc_plot_df = (
+                    leak_inc_monthly[leak_inc_monthly["zone"].isin(focus_zones)]
+                    if focus_zones
+                    else leak_inc_monthly
+                )
+                fig_inc_trend = px.line(
+                    inc_plot_df,
+                    x="reporting_month",
+                    y="incident_leakage_sla_pct",
+                    color="zone",
+                    markers=True,
+                    color_discrete_sequence=pal["palette"],
+                    labels={
+                        "reporting_month": "Reporting Month",
+                        "incident_leakage_sla_pct": "Incident Leakage SLA %",
+                        "zone": "Zone",
+                    },
+                )
+                apply_blue_theme(
+                    fig_inc_trend,
+                    "[Incident Level] Monthly Leakage SLA (%) by Zone",
+                    height=380,
+                )
+                fig_inc_trend.update_yaxes(range=[0, 105])
+                st.plotly_chart(fig_inc_trend, width="stretch", theme=None)
 
         render_info_banner(
             "Analytical Limitation: Raw complaint registers do not record pipe age, water pressure, "

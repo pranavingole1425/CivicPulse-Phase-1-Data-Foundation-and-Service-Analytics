@@ -1,5 +1,9 @@
 -- ==============================================================================
--- CivicPulse Phase 1 - Fact Tables (PII-Free)
+-- CivicPulse Phase 1 - Fact Tables (Combined Reference Copy)
+-- Canonical per-table SQL scripts executed by src/database/create_tables.py:
+--   - sql/facts/fact_complaints.sql
+--   - sql/facts/fact_incidents.sql
+--   - sql/facts/fact_tanker_requests.sql
 -- Builds: fact_complaints, fact_incidents, fact_tanker_requests
 -- ==============================================================================
 

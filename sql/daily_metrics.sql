@@ -1,5 +1,7 @@
 -- ==============================================================================
--- CivicPulse Phase 1 - Daily Service Metrics Table
+-- CivicPulse Phase 1 - Daily Service Metrics Table (Reference Copy)
+-- Canonical per-table SQL script executed by src/database/create_tables.py:
+--   - sql/daily/daily_service_metrics.sql
 -- Builds: daily_service_metrics
 -- ==============================================================================
 -- Grain: (metric_date, zone_name, category)

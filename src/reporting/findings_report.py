@@ -29,7 +29,13 @@ from src.analytics.complaint_metrics import (
     get_tanker_request_summary,
     get_tanker_requests_by_zone,
 )
-from src.analytics.incident_metrics import get_incident_summary, get_leakage_incident_ranking
+from src.analytics.incident_metrics import (
+    get_incident_backlog_kpis,
+    get_incident_sla_by_category,
+    get_incident_summary,
+    get_leakage_incident_ranking,
+)
+from src.analytics.measures import volume_sql, within_time_allowed_pct_sql
 from src.analytics.quality_metrics import get_data_quality_kpis, get_rejection_breakdown
 from src.analytics.sla_metrics import (
     get_leakage_monthly_zone_trend,
@@ -209,12 +215,14 @@ def generate_management_findings_report(
     sla_kpis = get_sla_kpis(db_path=cfg.duckdb_path)
     backlog_kpis = get_backlog_kpis(db_path=cfg.duckdb_path)
     inc_kpis = get_incident_summary(db_path=cfg.duckdb_path)
+    inc_backlog_kpis = get_incident_backlog_kpis(db_path=cfg.duckdb_path)
 
     # Report Zone 7 as one zone pre-Apr 2026 and Zone 7A / Zone 7B separately from Apr 2026+
     zone_rank_df = get_leakage_zone_ranking(use_zone_group=False, db_path=cfg.duckdb_path)
     inc_leak_df = get_leakage_incident_ranking(use_zone_group=False, db_path=cfg.duckdb_path)
     leak_monthly_df = get_leakage_monthly_zone_trend(use_zone_group=False, db_path=cfg.duckdb_path)
     sla_cat_df = get_sla_by_category(db_path=cfg.duckdb_path)
+    inc_cat_df = get_incident_sla_by_category(db_path=cfg.duckdb_path)
     monthly_sla_df = get_monthly_sla_trend(db_path=cfg.duckdb_path)
     _ = get_monthly_complaint_trend(db_path=cfg.duckdb_path)
 
@@ -244,7 +252,7 @@ def generate_management_findings_report(
             """
         ).df()
         leak_regime_df = conn.execute(
-            """
+            f"""
             SELECT
                 CASE
                     WHEN reg_dt < TIMESTAMP '2026-04-01 00:00:00'
@@ -252,14 +260,10 @@ def generate_management_findings_report(
                     ELSE 'Apr 2026+ (24h WORKING SLA, RESOLVED_DT)'
                 END AS sla_regime,
                 time_allowed_hrs,
-                COUNT(*)::INTEGER AS total_leakage,
+                {volume_sql(cast_int=True)} AS total_leakage,
                 COUNT(*) FILTER (WHERE is_resolved)::INTEGER AS resolved_leakage,
                 COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_repairs,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS leakage_sla_pct
+                {within_time_allowed_pct_sql()} AS leakage_sla_pct
             FROM fact_complaints
             WHERE category = 'LEAKAGE'
             GROUP BY sla_regime, time_allowed_hrs
@@ -373,6 +377,22 @@ def generate_management_findings_report(
             ]
         ]
     )
+    inc_cat_md = _df_to_markdown(
+        inc_cat_df[
+            [
+                "category",
+                "time_allowed_hrs",
+                "clock_type",
+                "total_incidents",
+                "resolved_incidents",
+                "within_sla_incidents",
+                "late_incidents",
+                "sla_compliance_pct",
+                "median_resolution_hours",
+                "p90_resolution_hours",
+            ]
+        ]
+    )
     tanker_md = _df_to_markdown(tanker_df)
     rej_md = _df_to_markdown(rej_summary_df) if not rej_summary_df.empty else "None"
 
@@ -406,7 +426,7 @@ Across the 12 monthly exports ({int(ing_totals[0]):,} raw rows read), **{comp_kp
 - **Zone 7 Pre-Split vs Zone 7A / 7B Post-Split (Apr 2026+):** Per KJSL instruction, `ZONE 7` is reported as a single zone prior to April 2026 and `ZONE 7A` / `ZONE 7B` are reported separately from April 2026 onwards:
 {z7_lines}
 - **Clear Zone Gap:** {worst1["zone"]} ({float(worst1["leakage_sla_pct"]):.1f}%) and {worst2["zone"]} ({float(worst2["leakage_sla_pct"]):.1f}%) trail the highest-performing zone (**{best_zone["zone"]}** at **{float(best_zone["leakage_sla_pct"]):.1f}%**).
-- **Open Backlog:** {backlog_kpis["open_backlog"]:,} complaints remain open as of `{cfg.as_of_timestamp}`, of which **{backlog_kpis["overdue_complaints"]:,} ({backlog_kpis["overdue_share_pct"]:.1f}%)** are already past their SLA target.
+- **Open Backlog:** {backlog_kpis["open_backlog"]:,} complaints (**{backlog_kpis["overdue_complaints"]:,} overdue**, {backlog_kpis["overdue_share_pct"]:.1f}%) and {inc_backlog_kpis["open_incidents"]:,} incidents (**{inc_backlog_kpis["overdue_incidents"]:,} overdue**, {inc_backlog_kpis["overdue_share_pct"]:.1f}%) remain open as of `{cfg.as_of_timestamp}`.
 
 ---
 
@@ -430,8 +450,12 @@ Across the 12 monthly exports ({int(ing_totals[0]):,} raw rows read), **{comp_kp
 
 ---
 
-## 6. SLA Performance by Category (Plus Separate Tanker Request Count)
+## 6. SLA Performance by Category (Complaint & Incident Levels, Plus Tanker Requests)
+### Complaint-Level SLA by Category
 {cat_md}
+
+### Incident-Level SLA by Category (90% Resolution Threshold)
+{inc_cat_md}
 
 *Note on `CONTAMINATED WATER`:* Currently evaluated under **`{cfg.contaminated_water_clock}`** per `KJSL_complaints_targets.csv` (**Pending confirmation from Sunita Joshi** whether 24x7 applies).
 

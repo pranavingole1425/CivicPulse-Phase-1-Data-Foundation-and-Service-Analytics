@@ -23,8 +23,17 @@ from src.ingestion.run_logger import (
 )
 from src.utils.config import Settings, get_settings
 from src.utils.logger import get_logger
+from src.validation.clean_csv import (
+    CleanCsvResult,
+    clean_monthly_csv,
+    clean_targets_csv,
+    export_cleaned_monthly_csv,
+    export_cleaned_tanker_csv,
+    load_cleaned_monthly_csv,
+    write_cleaning_manifest,
+)
 from src.validation.schemas import TargetsSchema
-from src.validation.validate_data import validate_monthly_dataframe
+from src.validation.validate_data import validate_monthly_dataframe  # noqa: F401
 
 logger = get_logger(__name__)
 
@@ -203,12 +212,12 @@ def _consolidate_monthly_parquets(settings: Settings) -> tuple[Path, Path]:
     return validated_all_path, rejected_all_path
 
 
-def ingest_month(
+def _ingest_month_internal(
     reporting_month: str,
     settings: Settings | None = None,
     force_reprocess: bool = False,
     consolidate: bool = True,
-) -> IngestionRunRecord:
+) -> tuple[IngestionRunRecord, CleanCsvResult | None]:
     """Ingest, validate, and store a single reporting month (`YYYY-MM`).
 
     If the exact same file checksum was already loaded successfully and
@@ -233,6 +242,8 @@ def ingest_month(
     month_val_pq = cfg.data_processed_dir / f"validated_{reporting_month}.parquet"
     month_rej_pq = cfg.data_rejected_dir / f"rejected_{reporting_month}.parquet"
     month_rej_csv = cfg.data_rejected_dir / f"rejected_{reporting_month}.csv"
+    month_clean_csv = cfg.data_validated_dir / f"cleaned_{csv_path.name}"
+    month_tanker_csv = cfg.data_validated_dir / f"cleaned_tanker_requests_{reporting_month}.csv"
 
     if (
         not force_reprocess
@@ -242,6 +253,12 @@ def ingest_month(
     ):
         existing_val = pd.read_parquet(month_val_pq)
         existing_rej = pd.read_parquet(month_rej_pq)
+        if not month_clean_csv.is_file():
+            export_cleaned_monthly_csv(existing_val, month_clean_csv)
+        if not month_tanker_csv.is_file():
+            export_cleaned_tanker_csv(
+                existing_rej, month_tanker_csv, rollup_zone7=cfg.rollup_zone7_subzones
+            )
         elapsed = time.perf_counter() - t0
         record = IngestionRunRecord(
             run_id=run_id,
@@ -259,25 +276,27 @@ def ingest_month(
         )
         record_ingestion_run(record, settings=cfg)
         logger.info("Month %s already loaded (checksum match); skipped.", reporting_month)
-        return record
-
-    raw_df = pd.read_csv(csv_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
-    rows_read = len(raw_df)
+        return record, None
 
     existing_comp_nos = _load_existing_comp_nos(
         cfg.data_processed_dir, exclude_month=reporting_month
     )
-    validated_df, rejected_df, quality_summary = validate_monthly_dataframe(
-        raw_df=raw_df,
-        reporting_month=reporting_month,
-        source_file=csv_path.name,
+    clean_res, validated_df, rejected_df, quality_summary = clean_monthly_csv(
+        csv_path=csv_path,
         settings=cfg,
         existing_comp_nos=existing_comp_nos,
+        write_rejected=True,
     )
+    rows_read = clean_res.raw_rows
+    # Consume the cleaned per-month CSV into downstream Parquet storage
+    cleaned_frame = load_cleaned_monthly_csv(Path(clean_res.cleaned_csv_path))
+    if not cleaned_frame.empty:
+        validated_df = cleaned_frame
 
     _write_parquet_atomic(validated_df, month_val_pq)
     _write_parquet_atomic(rejected_df, month_rej_pq)
-    rejected_df.to_csv(month_rej_csv, index=False)
+    if not month_rej_csv.is_file():
+        rejected_df.to_csv(month_rej_csv, index=False)
     if consolidate:
         _consolidate_monthly_parquets(cfg)
 
@@ -310,6 +329,22 @@ def ingest_month(
         record.rows_rejected,
         elapsed,
     )
+    return record, clean_res
+
+
+def ingest_month(
+    reporting_month: str,
+    settings: Settings | None = None,
+    force_reprocess: bool = False,
+    consolidate: bool = True,
+) -> IngestionRunRecord:
+    """Ingest, validate, and store a single reporting month (`YYYY-MM`)."""
+    record, _ = _ingest_month_internal(
+        reporting_month=reporting_month,
+        settings=settings,
+        force_reprocess=force_reprocess,
+        consolidate=consolidate,
+    )
     return record
 
 
@@ -326,19 +361,35 @@ def ingest_all_months(
         )
 
     results: list[IngestionRunRecord] = []
+    clean_results: list[CleanCsvResult] = []
     changed = False
     for month_key in sorted(available):
-        rec = ingest_month(
+        rec, clean_res = _ingest_month_internal(
             reporting_month=month_key,
             settings=cfg,
             force_reprocess=force_reprocess,
             consolidate=False,
         )
         results.append(rec)
+        if clean_res is not None:
+            clean_results.append(clean_res)
         if rec.status in {"SUCCESS", "REPROCESSED"}:
             changed = True
 
     consolidated_val = cfg.data_processed_dir / "validated_complaints.parquet"
     if changed or not consolidated_val.is_file():
         _consolidate_monthly_parquets(cfg)
+
+    manifest_csv = cfg.data_validated_dir / "cleaning_manifest.csv"
+    if len(clean_results) == len(available):
+        all_manifest = (
+            [clean_targets_csv(cfg.targets_file, settings=cfg)]
+            if cfg.targets_file.is_file()
+            else []
+        ) + clean_results
+        write_cleaning_manifest(all_manifest, settings=cfg)
+    elif not manifest_csv.is_file():
+        from src.validation.clean_csv import clean_all_csvs
+
+        clean_all_csvs(settings=cfg, write_rejected=False)
     return results

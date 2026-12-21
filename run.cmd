@@ -13,6 +13,7 @@ if exist "%~dp0.venv\Scripts\python.exe" (
 if /I "%TASK%"=="help" (
     echo CivicPulse Windows task runner targets:
     echo   run.cmd pipeline     - Run the staged pipeline ^(run_pipeline.py^)
+    echo   run.cmd clean        - Clean every raw CSV file separately into data/validated/
     echo   run.cmd api          - Start the FastAPI server ^(port 8000^)
     echo   run.cmd run          - Run the Week 1 pipeline stub ^(scripts/run_pipeline.py^)
     echo   run.cmd check-db     - Verify DuckDB connectivity ^(scripts/check_database.py^)
@@ -25,6 +26,10 @@ if /I "%TASK%"=="help" (
 )
 if /I "%TASK%"=="pipeline" (
     "%PYTHON_EXE%" "%~dp0run_pipeline.py"
+    exit /b %ERRORLEVEL%
+)
+if /I "%TASK%"=="clean" (
+    "%PYTHON_EXE%" "%~dp0scripts\clean_csvs.py"
     exit /b %ERRORLEVEL%
 )
 if /I "%TASK%"=="api" (

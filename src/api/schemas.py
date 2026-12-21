@@ -103,6 +103,16 @@ class IncidentSummaryResponse(BaseModel):
     p90_resolution_hours: float
 
 
+class IncidentBacklogKpisResponse(BaseModel):
+    """Incident-level open backlog and overdue KPIs."""
+
+    open_incidents: int
+    overdue_incidents: int
+    overdue_share_pct: float
+    median_open_age_hours: float
+    max_open_age_hours: float
+
+
 class DataQualitySummaryResponse(BaseModel):
     """Data quality KPIs, rejection breakdown, and ingestion run history."""
 

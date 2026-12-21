@@ -14,6 +14,13 @@ from typing import Any
 import pandas as pd
 
 from src.analytics.complaint_metrics import build_complaint_where_clause
+from src.analytics.measures import (
+    median_time_to_close_sql,
+    open_backlog_sql,
+    p90_time_to_close_sql,
+    volume_sql,
+    within_time_allowed_pct_sql,
+)
 from src.database.connection import duckdb_connection
 from src.utils.config import get_settings
 
@@ -45,20 +52,9 @@ def get_sla_kpis(
                     AS sla_evaluated_count,
                 COUNT(*) FILTER (WHERE is_within_sla IS TRUE) AS within_sla_count,
                 COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_resolved_count,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS sla_compliance_pct,
-                ROUND(
-                    MEDIAN(sla_resolution_hours) FILTER (WHERE is_resolved AND sla_resolution_hours IS NOT NULL),
-                    2
-                ) AS median_resolution_hours,
-                ROUND(
-                    QUANTILE_CONT(sla_resolution_hours, 0.90)
-                        FILTER (WHERE is_resolved AND sla_resolution_hours IS NOT NULL),
-                    2
-                ) AS p90_resolution_hours,
+                {within_time_allowed_pct_sql()} AS sla_compliance_pct,
+                {median_time_to_close_sql()} AS median_resolution_hours,
+                {p90_time_to_close_sql()} AS p90_resolution_hours,
                 MAX(sla_clock_stop_rule) AS sla_clock_stop_rule
             FROM fact_complaints
             WHERE {where_sql}
@@ -108,16 +104,10 @@ def get_sla_by_category(
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved,
                 COUNT(*) FILTER (WHERE is_within_sla IS TRUE) AS within_sla,
                 COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_resolved,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS sla_compliance_pct,
-                ROUND(MEDIAN(sla_resolution_hours) FILTER (WHERE is_resolved), 2)
-                    AS median_resolution_hours,
-                ROUND(QUANTILE_CONT(sla_resolution_hours, 0.90) FILTER (WHERE is_resolved), 2)
-                    AS p90_resolution_hours
+                {open_backlog_sql()} AS pending,
+                {within_time_allowed_pct_sql()} AS sla_compliance_pct,
+                {median_time_to_close_sql()} AS median_resolution_hours,
+                {p90_time_to_close_sql()} AS p90_resolution_hours
             FROM fact_complaints
             WHERE {where_sql}
             GROUP BY category
@@ -153,43 +143,25 @@ def get_sla_by_zone(
             SELECT
                 ROW_NUMBER() OVER (
                     ORDER BY
-                        ROUND(
-                            100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                            / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                            1
-                        ) ASC,
+                        {within_time_allowed_pct_sql()} ASC,
                         COUNT(*) FILTER (WHERE is_late IS TRUE) DESC,
                         {zone_col}
                 ) AS rank_worst_first,
                 {zone_col} AS zone,
-                COUNT(*) AS total_complaints,
+                {volume_sql()} AS total_complaints,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved_complaints,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending_complaints,
+                {open_backlog_sql()} AS pending_complaints,
                 COUNT(*) FILTER (WHERE is_overdue) AS overdue_complaints,
                 COUNT(*) FILTER (WHERE is_within_sla IS TRUE) AS within_sla,
                 COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_resolved,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS sla_compliance_pct,
+                {within_time_allowed_pct_sql()} AS sla_compliance_pct,
                 COUNT(*) FILTER (WHERE category = 'LEAKAGE') AS total_leakage,
                 COUNT(*) FILTER (WHERE category = 'LEAKAGE' AND is_late IS TRUE)
                     AS late_leakage_repairs,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE category = 'LEAKAGE' AND is_within_sla IS TRUE)
-                    / NULLIF(
-                        COUNT(*) FILTER (
-                            WHERE category = 'LEAKAGE' AND is_resolved AND is_within_sla IS NOT NULL
-                        ),
-                        0
-                    ),
-                    1
-                ) AS leakage_sla_pct,
-                ROUND(MEDIAN(sla_resolution_hours) FILTER (WHERE is_resolved), 2)
-                    AS median_resolution_hours,
-                ROUND(QUANTILE_CONT(sla_resolution_hours, 0.90) FILTER (WHERE is_resolved), 2)
-                    AS p90_resolution_hours
+                {within_time_allowed_pct_sql(extra_filter="category = 'LEAKAGE'")}
+                    AS leakage_sla_pct,
+                {median_time_to_close_sql()} AS median_resolution_hours,
+                {p90_time_to_close_sql()} AS p90_resolution_hours
             FROM fact_complaints
             WHERE {where_sql}
             GROUP BY {zone_col}
@@ -223,20 +195,14 @@ def get_monthly_sla_trend(
             f"""
             SELECT
                 reporting_month,
-                COUNT(*) AS registered,
+                {volume_sql()} AS registered,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved,
                 COUNT(*) FILTER (WHERE is_within_sla IS TRUE) AS within_sla,
                 COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_resolved,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS sla_compliance_pct,
-                ROUND(MEDIAN(sla_resolution_hours) FILTER (WHERE is_resolved), 2)
-                    AS median_resolution_hours,
-                ROUND(QUANTILE_CONT(sla_resolution_hours, 0.90) FILTER (WHERE is_resolved), 2)
-                    AS p90_resolution_hours
+                {open_backlog_sql()} AS pending,
+                {within_time_allowed_pct_sql()} AS sla_compliance_pct,
+                {median_time_to_close_sql()} AS median_resolution_hours,
+                {p90_time_to_close_sql()} AS p90_resolution_hours
             FROM fact_complaints
             WHERE {where_sql}
             GROUP BY reporting_month
@@ -313,32 +279,18 @@ def get_leakage_zone_ranking(
                 ROW_NUMBER() OVER (
                     ORDER BY
                         COUNT(*) FILTER (WHERE is_late IS TRUE) DESC,
-                        ROUND(
-                            100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                            / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                            1
-                        ) ASC
+                        {within_time_allowed_pct_sql()} ASC
                 ) AS miss_rank,
                 {zone_col} AS zone,
-                COUNT(*) AS total_leakage,
+                {volume_sql()} AS total_leakage,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved_leakage,
                 COUNT(*) FILTER (WHERE is_within_sla IS TRUE) AS within_sla,
                 COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_repairs,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending_leakage,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS leakage_sla_pct,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_late IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS miss_rate_pct,
-                ROUND(MEDIAN(sla_resolution_hours) FILTER (WHERE is_resolved), 2)
-                    AS median_working_hrs,
-                ROUND(QUANTILE_CONT(sla_resolution_hours, 0.90) FILTER (WHERE is_resolved), 2)
-                    AS p90_working_hrs
+                {open_backlog_sql()} AS pending_leakage,
+                {within_time_allowed_pct_sql()} AS leakage_sla_pct,
+                {within_time_allowed_pct_sql(late_instead=True)} AS miss_rate_pct,
+                {median_time_to_close_sql()} AS median_working_hrs,
+                {p90_time_to_close_sql()} AS p90_working_hrs
             FROM fact_complaints
             WHERE {where_sql}
             GROUP BY {zone_col}
@@ -375,14 +327,10 @@ def get_leakage_monthly_zone_trend(
             SELECT
                 reporting_month,
                 {zone_col} AS zone,
-                COUNT(*) AS total_leakage,
+                {volume_sql()} AS total_leakage,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved_leakage,
                 COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_repairs,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS leakage_sla_pct
+                {within_time_allowed_pct_sql()} AS leakage_sla_pct
             FROM fact_complaints
             WHERE {where_sql}
             GROUP BY reporting_month, {zone_col}

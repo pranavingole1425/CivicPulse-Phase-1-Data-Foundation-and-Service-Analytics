@@ -49,3 +49,18 @@ CREATE TABLE IF NOT EXISTS monthly_regulatory_snapshots (
     sla_clock_stop_rule VARCHAR NOT NULL,
     PRIMARY KEY (reporting_month, category)
 );
+
+CREATE TABLE IF NOT EXISTS monthly_regulatory_zone_snapshots (
+    reporting_month VARCHAR NOT NULL,
+    zone_name VARCHAR NOT NULL,
+    category VARCHAR NOT NULL,
+    registered INTEGER NOT NULL,
+    within_time INTEGER NOT NULL,
+    late INTEGER NOT NULL,
+    pending INTEGER NOT NULL,
+    pct_within_time INTEGER NOT NULL,
+    filed_at TIMESTAMP NOT NULL,
+    snapshot_version INTEGER NOT NULL DEFAULT 1,
+    sla_clock_stop_rule VARCHAR NOT NULL,
+    PRIMARY KEY (reporting_month, zone_name, category)
+);

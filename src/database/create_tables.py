@@ -69,9 +69,13 @@ def build_warehouse(settings: Settings | None = None) -> dict[str, int]:
 
     scripts = (
         sql_dir / "schema.sql",
-        sql_dir / "fact_tables.sql",
-        sql_dir / "dimension_tables.sql",
-        sql_dir / "daily_metrics.sql",
+        sql_dir / "facts" / "fact_complaints.sql",
+        sql_dir / "facts" / "fact_incidents.sql",
+        sql_dir / "facts" / "fact_tanker_requests.sql",
+        sql_dir / "dimensions" / "dim_category.sql",
+        sql_dir / "dimensions" / "dim_zone.sql",
+        sql_dir / "dimensions" / "dim_calendar.sql",
+        sql_dir / "daily" / "daily_service_metrics.sql",
         sql_dir / "views.sql",
     )
 

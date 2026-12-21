@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.api.routers import backlog, complaints, health, incidents, reports, sla
+from src.api.routers import backlog, complaints, health, incidents, insights, reports, sla
 from src.database.connection import DatabaseConnectionError
 from src.utils.config import Settings, get_settings
 from src.utils.logger import get_logger
@@ -91,6 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(sla.router)
     application.include_router(backlog.router)
     application.include_router(incidents.router)
+    application.include_router(insights.router)
     application.include_router(reports.router)
 
     return application

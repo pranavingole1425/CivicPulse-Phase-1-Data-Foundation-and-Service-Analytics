@@ -84,7 +84,8 @@ SELECT
         AS p90_resolution_hours
 FROM fact_incidents;
 
--- 5. Core Client Business Question: Zone Leakage Repair Target Miss Ranking
+-- 5. Core Client Business Question: Zone Leakage Repair Target Miss Ranking (zone_group rollup)
+-- (For the split Zone 7 / 7A / 7B operational view per DEC-04, see sql/zone_performance.sql.)
 SELECT
     ROW_NUMBER() OVER (
         ORDER BY

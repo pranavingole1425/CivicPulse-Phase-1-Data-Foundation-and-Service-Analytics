@@ -504,3 +504,99 @@ def test_tanker_requests_by_zone_and_zone7_split_reporting(tmp_path: Path) -> No
     tanker_by_zone = get_tanker_requests_by_zone(db_path=cfg.duckdb_path).set_index("zone")
     assert int(tanker_by_zone.loc["ZONE 4", "tanker_requests"]) == 2
     assert int(tanker_by_zone.loc["UNALLOCATED", "tanker_requests"]) == 1
+
+
+@pytest.mark.unit
+def test_snapshot_immutable_across_later_month_and_duckdb_rebuild(tmp_path: Path) -> None:
+    """Filed snapshot JSON restores identically even if DuckDB is deleted and rebuilt."""
+    from src.reporting.monthly_return import get_monthly_zone_snapshot
+
+    cfg = _setup_env(tmp_path)
+    pd.DataFrame(
+        [
+            {
+                "COMP_NO": "REB_OCT_1",
+                "REG_DT": "10-10-2026 10:00",
+                "CLOSE_DT": "13-10-2026 12:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "C1",
+                "MOBILE": "9000000301",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "10-10-2026 12:00",
+            }
+        ]
+    ).to_csv(cfg.data_raw_dir / "KJSL_complaints_2026_10.csv", index=False)
+
+    ingest_month("2026-10", settings=cfg)
+    transform_complaints(settings=cfg)
+    build_warehouse(settings=cfg)
+    oct_before, created = file_monthly_snapshot("2026-10", settings=cfg)
+    assert created is True
+    zone_before = get_monthly_zone_snapshot("2026-10", db_path=cfg.duckdb_path)
+    assert not zone_before.empty
+
+    # Simulate deleting DuckDB and rebuilding after a later month arrives, with an extra row
+    # in October's warehouse table; restoring from the filed JSON must preserve original figures.
+    cfg.duckdb_path.unlink()
+    pd.DataFrame(
+        [
+            {
+                "COMP_NO": "REB_OCT_1",
+                "REG_DT": "10-10-2026 10:00",
+                "CLOSE_DT": "13-10-2026 12:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "C1",
+                "MOBILE": "9000000301",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "10-10-2026 12:00",
+            },
+            {
+                "COMP_NO": "REB_OCT_LATE_ARRIVAL",
+                "REG_DT": "11-10-2026 10:00",
+                "CLOSE_DT": "14-10-2026 12:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "C3",
+                "MOBILE": "9000000303",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "11-10-2026 12:00",
+            },
+        ]
+    ).to_csv(cfg.data_raw_dir / "KJSL_complaints_2026_10.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "COMP_NO": "REB_NOV_1",
+                "REG_DT": "02-11-2026 10:00",
+                "CLOSE_DT": "05-11-2026 12:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "C2",
+                "MOBILE": "9000000302",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "02-11-2026 12:00",
+            }
+        ]
+    ).to_csv(cfg.data_raw_dir / "KJSL_complaints_2026_11.csv", index=False)
+
+    ingest_month("2026-10", settings=cfg, force_reprocess=True)
+    ingest_month("2026-11", settings=cfg)
+    transform_complaints(settings=cfg)
+    build_warehouse(settings=cfg)
+
+    oct_restored, created_again = file_monthly_snapshot("2026-10", settings=cfg)
+    assert created_again is False
+    assert int(oct_restored["Registered"].iloc[0]) == 1
+    pd.testing.assert_frame_equal(oct_before, oct_restored)
+    zone_restored = get_monthly_zone_snapshot("2026-10", db_path=cfg.duckdb_path)
+    pd.testing.assert_frame_equal(zone_before, zone_restored)

@@ -24,6 +24,7 @@ from src.reporting.monthly_return import (
     compute_monthly_return_from_db,
     compute_monthly_zone_breakdown,
     get_monthly_snapshot,
+    get_monthly_zone_snapshot,
     list_filed_months,
 )
 from src.reporting.weekly_report import generate_weekly_report
@@ -91,14 +92,20 @@ def monthly_return_zones(
     ],
     db_path: DbPathDep,
 ) -> TableResponse:
-    """Return internal zone-by-category monthly regulatory breakdown."""
-    df = compute_monthly_zone_breakdown(reporting_month, db_path=db_path)
+    """Return internal zone-by-category monthly regulatory breakdown (snapshot-first)."""
+    df = get_monthly_zone_snapshot(reporting_month, db_path=db_path)
+    source = "immutable_snapshot"
+    if df.empty:
+        df = compute_monthly_zone_breakdown(reporting_month, db_path=db_path)
+        source = "computed_from_warehouse"
     if df.empty:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No complaints found for reporting month '{reporting_month}'.",
         )
-    return TableResponse(**table_payload(df, metadata={"reporting_month": reporting_month}))
+    return TableResponse(
+        **table_payload(df, metadata={"reporting_month": reporting_month, "source": source})
+    )
 
 
 @router.get(

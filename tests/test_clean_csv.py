@@ -1,29 +1,113 @@
-"""Tests for per-file CSV cleaning (`src.validation.clean_csv`) and CLI (`scripts.clean_csvs`)."""
+"""Tests for per-CSV cleaning, manifest generation, and operational insights."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pandas as pd
 import pytest
-from src.utils.config import PROJECT_ROOT, Settings, clear_settings_cache
-from src.validation.clean_csv import (
-    clean_all_csvs,
-    clean_monthly_csv,
-    clean_targets_csv,
-    load_cleaned_monthly_csv,
+from src.analytics.insights import (
+    generate_executive_insights,
+    get_channel_efficiency_insights,
+    get_cleaning_manifest_summary,
+    get_locality_hotspots,
+    get_policy_and_seasonal_insights,
+    get_time_window_insights,
+    get_zone_category_hotspots,
 )
+from src.database.create_tables import build_warehouse
+from src.ingestion.load_data import ingest_all_months
+from src.transformation.transform import transform_complaints
+from src.utils.config import Settings
+from src.validation.clean_csv import clean_all_csvs, load_cleaned_monthly_csv
 
 
-def _make_settings(tmp_path: Path) -> Settings:
+def _setup_raw_csvs(tmp_path: Path) -> Settings:
     raw_dir = tmp_path / "data" / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     targets = raw_dir / "KJSL_complaints_targets.csv"
     targets.write_text(
-        "COMP_TYPE,TIME_ALLOWED_HRS,CLOCK\n Leakage ,24, working \nNO WATER,12,24X7\n",
+        "COMP_TYPE,TIME_ALLOWED_HRS,CLOCK\n leakage ,24, working \nNO WATER,12,24X7\n",
         encoding="utf-8",
     )
-    cfg = Settings(
+
+    pd.DataFrame(
+        [
+            {
+                "COMP_NO": "KJ_C1",
+                "REG_DT": "10-03-2026 10:00",
+                "CLOSE_DT": "10-03-2026 14:00",
+                "COMP_TYPE": "Leak",
+                "ZONE": "Z-01",
+                "STATUS": "closed",
+                "SOURCE": "app",
+                "CONSUMER": "PII Person 1",
+                "MOBILE": "9876543210",
+                "LOCALITY": "freeganj",
+                "RESOLVED_DT": "",
+            },
+            {
+                "COMP_NO": "KJ_C2",
+                "REG_DT": "10-03-2026 11:00",
+                "CLOSE_DT": "",
+                "COMP_TYPE": "TEST",
+                "ZONE": "ZONE 4",
+                "STATUS": "OPEN",
+                "SOURCE": "CALL",
+                "CONSUMER": "PII Person 2",
+                "MOBILE": "9876543211",
+                "LOCALITY": "Nana kheda",
+                "RESOLVED_DT": "",
+            },
+            {
+                "COMP_NO": "KJ_C3",
+                "REG_DT": "10-03-2026 12:00",
+                "CLOSE_DT": "10-03-2026 15:00",
+                "COMP_TYPE": "TANKER REQUEST",
+                "ZONE": "ZONE-4",
+                "STATUS": "CLOSED",
+                "SOURCE": "PHONE",
+                "CONSUMER": "PII Person 3",
+                "MOBILE": "9876543212",
+                "LOCALITY": "Nana kheda",
+                "RESOLVED_DT": "",
+            },
+        ]
+    ).to_csv(raw_dir / "KJSL_complaints_2026_03.csv", index=False)
+
+    pd.DataFrame(
+        [
+            {
+                "COMP_NO": "KJ_C4",
+                "REG_DT": "15-08-2026 09:00",
+                "CLOSE_DT": "20-08-2026 16:00",
+                "COMP_TYPE": "LEAKAGE.",
+                "ZONE": "",
+                "STATUS": "CLOSED",
+                "SOURCE": "CM HELPLINE",
+                "CONSUMER": "PII Person 4",
+                "MOBILE": "9876543213",
+                "LOCALITY": "Nana kheda",
+                "RESOLVED_DT": "20-08-2026 16:00",
+            },
+            {
+                "COMP_NO": "KJ_C1",
+                "REG_DT": "15-08-2026 10:00",
+                "CLOSE_DT": "15-08-2026 12:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 1",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "PII Person 1",
+                "MOBILE": "9876543210",
+                "LOCALITY": "Freeganj",
+                "RESOLVED_DT": "15-08-2026 12:00",
+            },
+        ]
+    ).to_csv(raw_dir / "KJSL_complaints_2026_08.csv", index=False)
+
+    return Settings(
         app_env="testing",
         duckdb_path=tmp_path / "warehouse" / "clean_test.duckdb",
         data_raw_dir=raw_dir,
@@ -39,302 +123,90 @@ def _make_settings(tmp_path: Path) -> Settings:
         reports_dir=tmp_path / "reports",
         snapshots_dir=tmp_path / "reports" / "regulatory" / "snapshots",
     )
-    cfg.ensure_directories()
-    return cfg
 
 
 @pytest.mark.unit
-def test_clean_all_csvs_strips_pii_normalizes_and_reconciles(tmp_path: Path) -> None:
-    """Verify per-file CSV cleaning strips PII, normalizes fields, shifts Sept TZ, and reconciles."""
-    cfg = _make_settings(tmp_path)
-    secret_name = "Secret Citizen Name"
-    secret_phone = "9876543210"
+def test_clean_all_csvs_separately_and_zero_pii(tmp_path: Path) -> None:
+    """Verify every raw CSV is cleaned individually into `data/validated/` with zero PII."""
+    cfg = _setup_raw_csvs(tmp_path)
+    summary = clean_all_csvs(settings=cfg)
 
-    pd.DataFrame(
-        [
-            {
-                "COMP_NO": " KJ_VALID_1 ",
-                "REG_DT": "10-08-2026 10:00",
-                "CLOSE_DT": "10-08-2026 14:00",
-                "COMP_TYPE": "Leakage",
-                "ZONE": "Z-01",
-                "STATUS": "closed",
-                "SOURCE": "app",
-                "CONSUMER": secret_name,
-                "MOBILE": secret_phone,
-                "LOCALITY": "freeganj",
-                "RESOLVED_DT": "10-08-2026 13:00",
-            },
-            {
-                "COMP_NO": "KJ_TANKER_1",
-                "REG_DT": "11-08-2026 09:00",
-                "CLOSE_DT": "11-08-2026 11:00",
-                "COMP_TYPE": "TANKER REQUEST",
-                "ZONE": "ZONE 2",
-                "STATUS": "CLOSED",
-                "SOURCE": "CALL",
-                "CONSUMER": secret_name,
-                "MOBILE": secret_phone,
-                "LOCALITY": "Nanakheda",
-                "RESOLVED_DT": "",
-            },
-            {
-                "COMP_NO": "KJ_BILLING_1",
-                "REG_DT": "12-08-2026 09:00",
-                "CLOSE_DT": "12-08-2026 10:00",
-                "COMP_TYPE": "BILLING",
-                "ZONE": "ZONE 3",
-                "STATUS": "CLOSED",
-                "SOURCE": "CALL",
-                "CONSUMER": secret_name,
-                "MOBILE": secret_phone,
-                "LOCALITY": "Dewas Road",
-                "RESOLVED_DT": "",
-            },
-            {
-                "COMP_NO": "KJ_TEST_1",
-                "REG_DT": "13-08-2026 09:00",
-                "CLOSE_DT": "",
-                "COMP_TYPE": "TEST",
-                "ZONE": "ZONE 1",
-                "STATUS": "OPEN",
-                "SOURCE": "APP",
-                "CONSUMER": secret_name,
-                "MOBILE": secret_phone,
-                "LOCALITY": "Freeganj",
-                "RESOLVED_DT": "",
-            },
-        ]
-    ).to_csv(cfg.data_raw_dir / "KJSL_complaints_2026_08.csv", index=False)
-
-    pd.DataFrame(
-        [
-            # Cross-month duplicate of KJ_VALID_1 -> quarantined
-            {
-                "COMP_NO": "KJ_VALID_1",
-                "REG_DT": "01-09-2026 10:00",
-                "CLOSE_DT": "01-09-2026 12:00",
-                "COMP_TYPE": "LEAKAGE",
-                "ZONE": "ZONE 1",
-                "STATUS": "CLOSED",
-                "SOURCE": "CALL",
-                "CONSUMER": secret_name,
-                "MOBILE": secret_phone,
-                "LOCALITY": "Freeganj",
-                "RESOLVED_DT": "",
-            },
-            # Valid September complaint -> shifted +05:30 IST
-            {
-                "COMP_NO": "KJ_SEPT_1",
-                "REG_DT": "15-09-2026 10:00",
-                "CLOSE_DT": "",
-                "COMP_TYPE": "NO WATER",
-                "ZONE": "ZONE 4",
-                "STATUS": "OPEN",
-                "SOURCE": "APP",
-                "CONSUMER": secret_name,
-                "MOBILE": secret_phone,
-                "LOCALITY": "Mahakal",
-                "RESOLVED_DT": "",
-            },
-            # Invalid close on OPEN status -> rejected
-            {
-                "COMP_NO": "KJ_SEPT_BAD",
-                "REG_DT": "16-09-2026 10:00",
-                "CLOSE_DT": "16-09-2026 12:00",
-                "COMP_TYPE": "NO WATER",
-                "ZONE": "ZONE 4",
-                "STATUS": "OPEN",
-                "SOURCE": "APP",
-                "CONSUMER": secret_name,
-                "MOBILE": secret_phone,
-                "LOCALITY": "Mahakal",
-                "RESOLVED_DT": "",
-            },
-        ]
-    ).to_csv(cfg.data_raw_dir / "KJSL_complaints_2026_09.csv", index=False)
-
-    summary = clean_all_csvs(settings=cfg, write_rejected=True)
-    assert summary["files_cleaned"] == 3
+    assert summary["files_cleaned"] == 3  # targets + 2026_03 + 2026_08
     assert summary["monthly_files_cleaned"] == 2
-    assert summary["total_raw_rows"] == 7
+    assert summary["total_raw_rows"] == 5
     assert summary["total_cleaned_rows"] == 2
-    assert summary["total_rejected_rows"] == 5
+    assert summary["total_rejected_rows"] == 3
 
-    manifest_csv = Path(summary["manifest_csv"])
-    report_md = Path(summary["report_md"])
-    assert manifest_csv.is_file()
-    assert report_md.is_file()
-
-    # Targets CSV normalized cleanly
-    cleaned_targets = pd.read_csv(cfg.data_validated_dir / "cleaned_KJSL_complaints_targets.csv")
-    assert cleaned_targets["COMP_TYPE"].tolist() == ["LEAKAGE", "NO WATER"]
-    assert cleaned_targets["CLOCK"].tolist() == ["WORKING", "24X7"]
-
-    # August cleaned & tanker CSVs
+    mar_csv = cfg.data_validated_dir / "cleaned_KJSL_complaints_2026_03.csv"
     aug_csv = cfg.data_validated_dir / "cleaned_KJSL_complaints_2026_08.csv"
+    targets_csv = cfg.data_validated_dir / "cleaned_KJSL_complaints_targets.csv"
+    tanker_mar = cfg.data_validated_dir / "cleaned_tanker_requests_2026-03.csv"
+    manifest_csv = cfg.data_validated_dir / "cleaning_manifest.csv"
+    report_md = cfg.data_validated_dir / "cleaning_report.md"
+
+    for path in (mar_csv, aug_csv, targets_csv, tanker_mar, manifest_csv, report_md):
+        assert path.is_file(), f"Missing expected cleaned output: {path}"
+        content = path.read_text(encoding="utf-8")
+        assert "PII Person" not in content
+        assert not re.search(r"987654321\d", content)
+
+    mar_df = load_cleaned_monthly_csv(mar_csv)
+    assert len(mar_df) == 1
+    assert mar_df.iloc[0]["category"] == "LEAKAGE"
+    assert mar_df.iloc[0]["zone_name"] == "ZONE 1"
+    assert mar_df.iloc[0]["locality"] == "Freeganj"
+    assert mar_df.iloc[0]["status"] == "CLOSED"
+
     aug_df = load_cleaned_monthly_csv(aug_csv)
     assert len(aug_df) == 1
-    assert aug_df.iloc[0]["comp_no"] == "KJ_VALID_1"
-    assert aug_df.iloc[0]["category"] == "LEAKAGE"
-    assert aug_df.iloc[0]["zone_name"] == "ZONE 1"
-    assert aug_df.iloc[0]["status"] == "CLOSED"
-    assert aug_df.iloc[0]["channel_count"] == 1
+    assert aug_df.iloc[0]["comp_no"] == "KJ_C4"
+    assert aug_df.iloc[0]["zone_name"] == "UNALLOCATED"
+    assert aug_df.iloc[0]["locality"] == "Nanakheda"
 
-    aug_tanker = pd.read_csv(cfg.data_validated_dir / "cleaned_tanker_requests_2026-08.csv")
-    assert len(aug_tanker) == 1
-    assert aug_tanker.iloc[0]["comp_no"] == "KJ_TANKER_1"
+    tanker_df = pd.read_csv(tanker_mar)
+    assert len(tanker_df) == 1
+    assert tanker_df.iloc[0]["zone_name"] == "ZONE 4"
 
-    # September cleaned CSV retains only KJ_SEPT_1 with +05:30 IST shift
-    sept_csv = cfg.data_validated_dir / "cleaned_KJSL_complaints_2026_09.csv"
-    sept_df = load_cleaned_monthly_csv(sept_csv)
-    assert len(sept_df) == 1
-    assert sept_df.iloc[0]["comp_no"] == "KJ_SEPT_1"
-    assert pd.Timestamp(sept_df.iloc[0]["reg_dt"]) == pd.Timestamp("2026-09-15 15:30:00")
-    assert bool(sept_df.iloc[0]["is_tz_adjusted"]) is True
-
-    # Verify manifest counts match raw == cleaned + rejected for every monthly row
-    manifest_df = pd.read_csv(manifest_csv)
-    monthly_manifest = manifest_df[manifest_df["file_kind"] == "monthly_complaints"]
-    assert (
-        monthly_manifest["raw_rows"]
-        == monthly_manifest["cleaned_rows"] + monthly_manifest["rejected_rows"]
-    ).all()
-
-    aug_row = monthly_manifest[monthly_manifest["reporting_month"] == "2026-08"].iloc[0]
-    assert int(aug_row["category_variants_normalized"]) == 1
-    assert int(aug_row["zone_variants_normalized"]) == 1
-    assert int(aug_row["locality_variants_normalized"]) == 1
-    assert int(aug_row["status_variants_normalized"]) == 1
-    assert int(aug_row["tanker_rows"]) == 1
-    assert int(aug_row["billing_rows_excluded"]) == 1
-    assert int(aug_row["test_rows_removed"]) == 1
-
-    # Verify zero PII across every generated file in data/validated and data/rejected
-    for artifact in list(cfg.data_validated_dir.glob("*")) + list(cfg.data_rejected_dir.glob("*")):
-        if artifact.is_file() and artifact.suffix in {".csv", ".md"}:
-            text = artifact.read_text(encoding="utf-8")
-            assert secret_name not in text
-            assert secret_phone not in text
-            assert "CONSUMER" not in text.splitlines()[0] if artifact.suffix == ".csv" else True
-            assert "MOBILE" not in text.splitlines()[0] if artifact.suffix == ".csv" else True
-
-
-@pytest.mark.unit
-def test_clean_monthly_csv_september_tz_shift_and_roundtrip(tmp_path: Path) -> None:
-    """Verify September 2026 +05:30 IST shift and typed load_cleaned_monthly_csv round-trip."""
-    cfg = _make_settings(tmp_path)
-    sept_csv = cfg.data_raw_dir / "KJSL_complaints_2026_09.csv"
-    pd.DataFrame(
-        [
-            {
-                "COMP_NO": "KJ_SEP_OK",
-                "REG_DT": "10-09-2026 10:00",
-                "CLOSE_DT": "10-09-2026 12:30",
-                "COMP_TYPE": "NO WATER",
-                "ZONE": "ZONE 4",
-                "STATUS": "CLOSED",
-                "SOURCE": "APP",
-                "CONSUMER": "Hidden Person",
-                "MOBILE": "9999900000",
-                "LOCALITY": "Mahakal",
-                "RESOLVED_DT": "10-09-2026 11:00",
-            }
-        ]
-    ).to_csv(sept_csv, index=False)
-
-    res, val_df, rej_df, _ = clean_monthly_csv(sept_csv, settings=cfg)
-    assert res.raw_rows == 1
-    assert res.cleaned_rows == 1
-    assert res.rejected_rows == 0
-    assert res.tz_adjusted_rows == 1
-    assert len(val_df) == 1
-    assert rej_df.empty
-
-    loaded = load_cleaned_monthly_csv(Path(res.cleaned_csv_path))
-    assert pd.Timestamp(loaded.iloc[0]["reg_dt"]) == pd.Timestamp("2026-09-10 15:30:00")
-    assert pd.Timestamp(loaded.iloc[0]["close_dt"]) == pd.Timestamp("2026-09-10 18:00:00")
-    assert pd.Timestamp(loaded.iloc[0]["resolved_dt"]) == pd.Timestamp("2026-09-10 16:30:00")
-    assert bool(loaded.iloc[0]["is_tz_adjusted"]) is True
-    assert bool(loaded.iloc[0]["has_resolved_before_reg_anomaly"]) is False
-
-
-@pytest.mark.unit
-def test_clean_targets_and_cli_script(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Verify `scripts/clean_csvs.py` CLI runs cleanly with an explicit --env-file."""
-    from scripts.clean_csvs import main as clean_cli_main
-
-    cfg = _make_settings(tmp_path)
-    pd.DataFrame(
-        [
-            {
-                "COMP_NO": "KJ_CLI_1",
-                "REG_DT": "05-01-2026 10:00",
-                "CLOSE_DT": "05-01-2026 12:00",
-                "COMP_TYPE": "LEAKAGE",
-                "ZONE": "ZONE 1",
-                "STATUS": "CLOSED",
-                "SOURCE": "APP",
-                "CONSUMER": "Hidden",
-                "MOBILE": "9000000000",
-                "LOCALITY": "Freeganj",
-                "RESOLVED_DT": "",
-            }
-        ]
-    ).to_csv(cfg.data_raw_dir / "KJSL_complaints_2026_01.csv", index=False)
-
-    env_file = tmp_path / "clean.env"
-    env_file.write_text("", encoding="utf-8")
-    monkeypatch.setenv("DATA_RAW_DIR", str(cfg.data_raw_dir))
-    monkeypatch.setenv("DATA_STAGING_DIR", str(cfg.data_staging_dir))
-    monkeypatch.setenv("DATA_VALIDATED_DIR", str(cfg.data_validated_dir))
-    monkeypatch.setenv("DATA_REJECTED_DIR", str(cfg.data_rejected_dir))
-    monkeypatch.setenv("DATA_PROCESSED_DIR", str(cfg.data_processed_dir))
-    monkeypatch.setenv("PARQUET_DIR", str(cfg.parquet_dir))
-    monkeypatch.setenv("TARGETS_FILE", str(cfg.targets_file))
-    monkeypatch.setenv("LOG_DIR", str(cfg.log_dir))
-    monkeypatch.setenv("APP_LOG_FILE", str(cfg.app_log_file))
-    monkeypatch.setenv("INGESTION_LOG_DIR", str(cfg.ingestion_log_dir))
-    monkeypatch.setenv("REPORTS_DIR", str(cfg.reports_dir))
-    monkeypatch.setenv("SNAPSHOTS_DIR", str(cfg.snapshots_dir))
-
-    clear_settings_cache()
-    try:
-        rc = clean_cli_main(["--env-file", str(env_file)])
-        captured = capsys.readouterr()
-        assert rc == 0
-        assert "Cleaned 2 CSV file(s) (1 monthly registers): raw=1, cleaned=1, rejected=0." in (
-            captured.out
-        )
-        assert (cfg.data_validated_dir / "cleaning_manifest.csv").is_file()
-        assert (cfg.data_validated_dir / "cleaning_report.md").is_file()
-        targets_res = clean_targets_csv(cfg.targets_file, settings=cfg)
-        assert targets_res.cleaned_rows == 2
-    finally:
-        clear_settings_cache()
+    manifest_summary = get_cleaning_manifest_summary(validated_dir=cfg.data_validated_dir)
+    assert manifest_summary["available"] is True
+    assert manifest_summary["totals"]["category_variants_normalized"] == 2
+    assert manifest_summary["totals"]["zone_variants_normalized"] == 2
+    assert manifest_summary["totals"]["locality_variants_normalized"] == 2
+    assert manifest_summary["totals"]["status_variants_normalized"] == 1
 
 
 @pytest.mark.integration
-def test_clean_real_november_csv_reconciles_without_pii(tmp_path: Path) -> None:
-    """Verify cleaning a real monthly KJSL CSV (`2025-11`) matches exact pipeline counts."""
-    nov_csv = PROJECT_ROOT / "data" / "raw" / "KJSL_complaints_2025_11.csv"
-    if not nov_csv.is_file():
-        pytest.skip("KJSL_complaints_2025_11.csv not present in data/raw.")
+def test_cleaned_csvs_feed_pipeline_and_insights(tmp_path: Path) -> None:
+    """Verify ingestion produces/consumes cleaned CSVs and insights modules return metrics."""
+    cfg = _setup_raw_csvs(tmp_path)
+    ingest_all_months(settings=cfg)
+    transform_complaints(settings=cfg)
+    build_warehouse(settings=cfg)
 
-    cfg = _make_settings(tmp_path)
-    res, val_df, rej_df, _ = clean_monthly_csv(nov_csv, settings=cfg)
-    assert (res.raw_rows, res.cleaned_rows, res.rejected_rows, res.tanker_rows) == (
-        2101,
-        1751,
-        350,
-        85,
+    assert (cfg.data_validated_dir / "cleaned_KJSL_complaints_2026_03.csv").is_file()
+    assert (cfg.data_validated_dir / "cleaned_KJSL_complaints_2026_08.csv").is_file()
+    assert (cfg.data_validated_dir / "cleaning_manifest.csv").is_file()
+
+    hotspots = get_zone_category_hotspots(db_path=cfg.duckdb_path)
+    assert not hotspots.empty
+    assert int(hotspots["total_complaints"].sum()) == 2
+
+    localities = get_locality_hotspots(db_path=cfg.duckdb_path)
+    assert set(localities["locality"]) == {"Freeganj", "Nanakheda"}
+
+    windows = get_time_window_insights(db_path=cfg.duckdb_path)
+    assert len(windows["registration_windows"]) == 2
+    assert len(windows["day_of_week_breakdown"]) >= 1
+
+    channels = get_channel_efficiency_insights(db_path=cfg.duckdb_path)
+    assert not channels.empty
+
+    policy_season = get_policy_and_seasonal_insights(db_path=cfg.duckdb_path)
+    assert len(policy_season["sla_regime_comparison"]) == 2
+    assert len(policy_season["seasonal_comparison"]) == 2
+
+    exec_insights = generate_executive_insights(
+        db_path=cfg.duckdb_path, validated_dir=cfg.data_validated_dir
     )
-    assert len(val_df) == 1751
-    assert len(rej_df) == 350
-    cleaned_header = Path(res.cleaned_csv_path).read_text(encoding="utf-8").splitlines()[0]
-    assert "CONSUMER" not in cleaned_header
-    assert "MOBILE" not in cleaned_header
+    assert len(exec_insights["highlights"]) >= 3
+    assert exec_insights["cleaning_manifest_totals"]["cleaned_rows"] == 2

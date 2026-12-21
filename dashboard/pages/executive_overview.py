@@ -16,6 +16,7 @@ from src.analytics.complaint_metrics import (
 from src.analytics.incident_metrics import (
     get_incident_breakdown,
     get_incident_summary,
+    get_leakage_incident_monthly_trend,
     get_leakage_incident_ranking,
     get_multi_complaint_incidents,
 )
@@ -34,6 +35,7 @@ from src.reporting.monthly_return import (
     compute_monthly_zone_breakdown,
     export_monthly_return_bundle,
     get_monthly_snapshot,
+    get_monthly_zone_snapshot,
     list_filed_months,
 )
 from src.utils.config import Settings, get_settings
@@ -362,6 +364,7 @@ def _render_leakage_tab(
     leak_comp = run_cached_query(get_leakage_zone_ranking, db_path=db_path, **q)
     leak_inc = run_cached_query(get_leakage_incident_ranking, db_path=db_path, **q)
     leak_trend = run_cached_query(get_leakage_monthly_zone_trend, db_path=db_path, **q)
+    leak_inc_trend = run_cached_query(get_leakage_incident_monthly_trend, db_path=db_path, **q)
 
     if leak_comp.empty:
         st.info("No leakage complaints match the current filter selection.")
@@ -434,27 +437,69 @@ def _render_leakage_tab(
         lambda m: "48h Working SLA" if str(m) < "2026-04" else "24h Working SLA"
     )
 
-    if len(overall_leak) > 1:
-        fig_lt = px.line(
-            overall_leak,
-            x="reporting_month",
-            y="leakage_sla_pct",
-            color="sla_regime",
-            markers=True,
-            color_discrete_sequence=[pal["teal"], pal["navy"]],
-            labels={
-                "reporting_month": "Reporting Month",
-                "leakage_sla_pct": "Leakage SLA %",
-                "sla_regime": "SLA Regime",
-            },
-        )
-        apply_blue_theme(
-            fig_lt,
-            "[Complaint Level] Monthly Leakage SLA Trend (48h -> 24h Regime Change on 2026-04-01)",
-            height=320,
-        )
-        fig_lt.update_yaxes(range=[0, 105])
-        st.plotly_chart(fig_lt, width="stretch", theme=None)
+    overall_inc_leak = (
+        leak_inc_trend.groupby("reporting_month", as_index=False)
+        .agg(resolved_incidents=("resolved_incidents", "sum"), late_incidents=("late_incidents", "sum"))
+        .sort_values("reporting_month")
+    )
+    overall_inc_leak["within_sla"] = (
+        overall_inc_leak["resolved_incidents"] - overall_inc_leak["late_incidents"]
+    )
+    overall_inc_leak["incident_leakage_sla_pct"] = (
+        100.0
+        * overall_inc_leak["within_sla"]
+        / overall_inc_leak["resolved_incidents"].replace(0, float("nan"))
+    ).round(1)
+    overall_inc_leak["sla_regime"] = overall_inc_leak["reporting_month"].apply(
+        lambda m: "48h Working SLA" if str(m) < "2026-04" else "24h Working SLA"
+    )
+
+    if len(overall_leak) > 1 or len(overall_inc_leak) > 1:
+        mt1, mt2 = st.columns(2)
+        with mt1:
+            if len(overall_leak) > 1:
+                fig_lt = px.line(
+                    overall_leak,
+                    x="reporting_month",
+                    y="leakage_sla_pct",
+                    color="sla_regime",
+                    markers=True,
+                    color_discrete_sequence=[pal["teal"], pal["navy"]],
+                    labels={
+                        "reporting_month": "Reporting Month",
+                        "leakage_sla_pct": "Leakage SLA %",
+                        "sla_regime": "SLA Regime",
+                    },
+                )
+                apply_blue_theme(
+                    fig_lt,
+                    "[Complaint Level] Monthly Leakage SLA Trend (48h -> 24h)",
+                    height=320,
+                )
+                fig_lt.update_yaxes(range=[0, 105])
+                st.plotly_chart(fig_lt, width="stretch", theme=None)
+        with mt2:
+            if len(overall_inc_leak) > 1:
+                fig_ilt = px.line(
+                    overall_inc_leak,
+                    x="reporting_month",
+                    y="incident_leakage_sla_pct",
+                    color="sla_regime",
+                    markers=True,
+                    color_discrete_sequence=[pal["teal"], pal["navy"]],
+                    labels={
+                        "reporting_month": "Reporting Month",
+                        "incident_leakage_sla_pct": "Incident SLA %",
+                        "sla_regime": "SLA Regime",
+                    },
+                )
+                apply_blue_theme(
+                    fig_ilt,
+                    "[Incident Level] Monthly Leakage SLA Trend (48h -> 24h)",
+                    height=320,
+                )
+                fig_ilt.update_yaxes(range=[0, 105])
+                st.plotly_chart(fig_ilt, width="stretch", theme=None)
 
     tc1, tc2 = st.columns(2)
     with tc1:
@@ -487,8 +532,12 @@ def _render_regulatory_tab(db_path: Path, cfg: Settings) -> None:
         get_monthly_snapshot, db_path=db_path, reporting_month=selected_month
     )
     zone_df = run_cached_query(
-        compute_monthly_zone_breakdown, db_path=db_path, reporting_month=selected_month
+        get_monthly_zone_snapshot, db_path=db_path, reporting_month=selected_month
     )
+    if zone_df.empty:
+        zone_df = run_cached_query(
+            compute_monthly_zone_breakdown, db_path=db_path, reporting_month=selected_month
+        )
     st.dataframe(snap_df, width="stretch", hide_index=True)
 
     bundle = get_cached_bundle_bytes(

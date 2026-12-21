@@ -1,5 +1,9 @@
 -- ==============================================================================
--- CivicPulse Phase 1 - Dimension Tables
+-- CivicPulse Phase 1 - Dimension Tables (Combined Reference Copy)
+-- Canonical per-table SQL scripts executed by src/database/create_tables.py:
+--   - sql/dimensions/dim_category.sql
+--   - sql/dimensions/dim_zone.sql
+--   - sql/dimensions/dim_calendar.sql
 -- Builds: dim_category, dim_zone, dim_calendar
 -- ==============================================================================
 

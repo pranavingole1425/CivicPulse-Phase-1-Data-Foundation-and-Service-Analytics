@@ -20,11 +20,12 @@ else
     endif
 endif
 
-.PHONY: help pipeline api run check-db test lint format docker-build docker-run
+.PHONY: help pipeline clean api run check-db test lint format docker-build docker-run
 
 help:
 	@echo "CivicPulse Makefile targets:"
 	@echo "  make pipeline     - Run the full staged pipeline (run_pipeline.py)"
+	@echo "  make clean        - Clean every raw CSV file separately into data/validated/"
 	@echo "  make api          - Start the FastAPI REST server (uvicorn src.api.app:app)"
 	@echo "  make run          - Run the Week 1 pipeline stub (scripts/run_pipeline.py)"
 	@echo "  make check-db     - Verify DuckDB connectivity (scripts/check_database.py)"
@@ -36,6 +37,9 @@ help:
 
 pipeline:
 	"$(PYTHON)" run_pipeline.py
+
+clean:
+	"$(PYTHON)" scripts/clean_csvs.py
 
 api:
 	"$(PYTHON)" -m uvicorn src.api.app:app --host 0.0.0.0 --port 8000

@@ -381,6 +381,7 @@ def run_pipeline(
     run_all: bool = False,
     force_reprocess: bool = False,
     skip_reports: bool = False,
+    clean_only: bool = False,
 ) -> int:
     """Run all CivicPulse pipeline stages in sequence and return an exit code."""
     pipeline_start = time.perf_counter()
@@ -420,6 +421,29 @@ def run_pipeline(
         if result.status != "PASS":
             _print_summary(results, time.perf_counter() - pipeline_start, succeeded=False)
             return 1
+
+    if clean_only:
+        from src.validation.clean_csv import clean_all_csvs
+
+        clean_result, _ = _run_stage(
+            4,
+            "Per-File CSV Cleaning",
+            lambda: (
+                lambda summary: (
+                    f"Cleaned {summary['files_cleaned']} CSVs "
+                    f"(raw={summary['total_raw_rows']}, cleaned={summary['total_cleaned_rows']}, "
+                    f"rejected={summary['total_rejected_rows']})"
+                )
+            )(clean_all_csvs(settings=settings, write_rejected=True)),
+            pipe_logger,
+        )
+        results.append(clean_result)
+        _print_summary(
+            results,
+            time.perf_counter() - pipeline_start,
+            succeeded=(clean_result.status == "PASS"),
+        )
+        return 0 if clean_result.status == "PASS" else 1
 
     stage4_result, stage4_out = _run_stage(
         4,
@@ -487,6 +511,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Force reprocessing of already-loaded monthly CSVs (approved corrections).",
     )
     parser.add_argument(
+        "--clean-only",
+        action="store_true",
+        help="Clean every raw CSV file separately into data/validated/ and exit.",
+    )
+    parser.add_argument(
         "--skip-reports",
         action="store_true",
         help="Skip exporting regulatory, weekly, and management findings reports.",
@@ -522,6 +551,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_all=args.all,
         force_reprocess=args.force_reprocess,
         skip_reports=args.skip_reports,
+        clean_only=args.clean_only,
     )
 
 

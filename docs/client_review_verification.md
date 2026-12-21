@@ -22,18 +22,27 @@ This guide incorporates all confirmed client clarifications and provides indepen
 3. **Incident Resolution Rule (`>= 90%` Threshold):**
    - Complaints of the same canonical category, zone, and locality registered within **6 hours** form one incident (`fact_incidents`).
    - An incident is marked `RESOLVED` when at least **`90%` (ceiling)** of its constituent complaints are resolved (`required_resolved_count = CEIL(0.90 * complaint_count)`), using the timestamp of the complaint resolution that first crosses the 90% threshold.
-4. **Dual-Level Reporting:** Every operational measure is reported separately at **Complaint Level** and **Incident Level**, while the **Monthly Regulator Return remains strictly complaint-based**.
+4. **Dual-Level Reporting:** Every operational measure is reported separately at **Complaint Level** and **Incident Level** (core measure expressions defined once each in [src/analytics/measures.py](../src/analytics/measures.py)), while the **Monthly Regulator Return remains strictly complaint-based**.
 
-### B. Existing BRD Requirements Preserved
+### B. Agreed Core Measure Definitions (Single Module: `src/analytics/measures.py`)
+| Measure | Function (`src/analytics/measures.py`) | Operational Definition | Regulator Return Variant | Agreement Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Volume** | `volume_sql()` | `COUNT(*)` deduplicated complaints (`fact_complaints`) or 6h clusters (`fact_incidents`); `BILLING`, `TEST`, `TANKER REQUEST` excluded | `Registered` per reporting month | Confirmed (`DEC-05`, `DEC-08` pending SJ lock) |
+| **Median Time to Close** | `median_time_to_close_sql()` | `MEDIAN` elapsed SLA-clock hours across resolved records (`CLOSE_DT - 3d` < `2026-04-01`; `RESOLVED_DT` >= `2026-04-01`) | Not in monthly return layout | Confirmed clock stop (`DEC-01`) |
+| **90th Percentile Time to Close (P90)** | `p90_time_to_close_sql()` | `QUANTILE_CONT(..., 0.90)` elapsed SLA-clock hours across resolved records | Not in monthly return layout | Confirmed clock stop (`DEC-01`) |
+| **Open Backlog** | `open_backlog_sql()` | Unresolved count as of `2026-11-01 00:00:00` (`NOT is_resolved` or `incident_status = 'OPEN'`) | `Pending` as of month-end (`NOT resolved_by_month_end`) | Confirmed (`DEC-01`, `DEC-02`) |
+| **Share Closed Within Time Allowed** | `within_time_allowed_pct_sql()` | `Within time / SLA-evaluated resolved × 100` (1 decimal; `LEAKAGE` 48h < `2026-04-01`, 24h >= `2026-04-01`) | `Within time / Registered × 100` (whole integer cohort formula) | `LEAKAGE` Confirmed (`DEC-03`); `CONTAMINATED WATER` clock & holidays pending SJ (`DEC-03`, `DEC-07`) |
+
+### C. Existing BRD Requirements Preserved
 - **Working Hours (`Rule 3` / `R19`):** Monday–Saturday, `10:00 AM` to `5:30 PM` (`7.5` hours/day) for `LEAKAGE`, `LOW PRESSURE`, and `METER FAULT`; `24X7` clock for `NO WATER`, `SEWER OVERFLOW`, and `CONTAMINATED WATER`.
 - **Exclusions & Validation (`R4`–`R6`, `Rule 4`, `Rule 6`):** `BILLING` disputes (`2,876` rows) and `TEST` rows (`102` rows, evaluated before deduplication) are excluded; blank zones (`1,269` rows) are retained as `UNALLOCATED`; zero PII (`CONSUMER`, `MOBILE` stripped); `rows_read == rows_loaded + rows_rejected` enforced on every file.
 - **Immutable Monthly Snapshots (`R23`):** Filed snapshots in `monthly_regulatory_snapshots` are never modified by subsequent monthly loads (e.g., loading November 2026+ does not alter October 2026).
 
-### C. Technical Assumptions & Empirical Data Limitation
+### D. Technical Assumptions & Empirical Data Limitation
 - **Raw `RESOLVED` Earlier-than-Registration Anomaly:** On **`21,358`** of the `23,982` resolved rows (`89.1%`), the raw `RESOLVED_DT` (Apr–Oct 2026) or reconstructed `CLOSE_DT - 3 days` (Nov 2025–Mar 2026) falls earlier than `REG_DT` in the source CSVs. Rather than silently overwriting timestamps or substituting `CLOSE_DT`, raw timestamps are preserved untouched, `has_resolved_before_reg_anomaly` flags these rows for audit, elapsed SLA durations are clamped at `0.0` hours, and effective backlog exit dates use `GREATEST(reg_date, sla_stop_date)` so daily/weekly backlog balances stay exact.
 - **End-of-Period Snapshot Date (`AS_OF_TIMESTAMP`):** Open backlog ageing is evaluated as of `2026-11-01 00:00:00`.
 
-### D. Remaining Unresolved Questions (Pending Client Input)
+### E. Remaining Unresolved Questions (Pending Client Input)
 - **Public Holiday List (`R21` / `DEC-07`):** No client public holiday CSV has been supplied yet (`HOLIDAYS_FILE` unset); only Sundays are excluded from `WORKING` hours until supplied.
 - **Zone 7A/7B Rollup (`DEC-04`) & `TANKER REQUEST` (`DEC-05`):** Preserved as `ZONE 7A`/`ZONE 7B` (with `zone_group = ZONE 7`) and `EXCLUDED_TANKER_REQUEST` (`1,249` rows) until formal sign-off.
 - **Register `RESOLVED_DT` Capture Audit:** Recommend investigating why the 2019 complaint register records `RESOLVED_DT = CLOSE_DT - 72h` earlier than `REG_DT` on most complaints.
@@ -65,7 +74,7 @@ Available standalone scripts:
 ### Figure 1 (Complaint Level): 12-Month Overall Performance (`fact_complaints`)
 - **Registered Complaints:** `26,634` (`23,982` resolved, `2,652` pending)
 - **Within SLA / Late:** `23,464` within SLA, `518` late → **`97.8%` SLA compliance**
-- **Duration:** `0.00` hrs median, `0.65` hrs P90 *(reflecting clamped `resolved_timestamp < reg_dt` rows documented in Section 1C)*
+- **Duration:** `0.00` hrs median, `0.65` hrs P90 *(reflecting clamped `resolved_timestamp < reg_dt` rows documented in Section 1D)*
 
 ```sql
 SELECT
@@ -162,6 +171,8 @@ ORDER BY reporting_month;
 | 3 | **ZONE 9** | 497 | **21** | **95.2%** | 469 | **21** | **94.9%** |
 | 4 | **ZONE 2** | 650 | **13** | **97.8%** | 600 | **13** | **97.5%** |
 | 5 | **ZONE 3** | 768 | **11** | **98.4%** | 696 | **11** | **98.2%** |
+
+> **Zone 7 Split Detail (`DEC-04`):** Under the confirmed split (`zone_name`), `ZONE 7` (pre-Apr 2026) has `397` leakage complaints (`1` late, `99.7%` SLA), `ZONE 7A` (Apr 2026+) has `371` (`8` late, `97.6%` SLA), and `ZONE 7B` (Apr 2026+) has `413` (`15` late, `96.0%` SLA).
 
 ---
 

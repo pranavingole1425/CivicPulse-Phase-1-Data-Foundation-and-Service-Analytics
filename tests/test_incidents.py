@@ -260,3 +260,122 @@ def test_incident_90_percent_resolution_threshold_and_sla() -> None:
     assert pd.Timestamp(inc_10_11.iloc[0]["incident_stop_dt"]).to_pydatetime() == datetime(
         2026, 4, 6, 20, 0
     )
+
+
+@pytest.mark.unit
+def test_incident_parity_sla_zone_and_backlog_measures(tmp_path: Path) -> None:
+    """Verify incident-level SLA by category, zone ranking, ageing, and overdue queries."""
+    from src.analytics.incident_metrics import (
+        get_incident_ageing_breakdown,
+        get_incident_backlog_kpis,
+        get_incident_breakdown,
+        get_incident_sla_by_category,
+        get_incident_zone_pending_summary,
+        get_incident_zone_ranking,
+        get_leakage_incident_monthly_trend,
+        get_overdue_incidents,
+    )
+    from src.database.create_tables import build_warehouse
+    from src.ingestion.load_data import ingest_all_months
+    from src.transformation.transform import transform_complaints
+    from src.utils.config import Settings
+
+    raw_dir = tmp_path / "data" / "raw"
+    raw_dir.mkdir(parents=True)
+    targets = raw_dir / "KJSL_complaints_targets.csv"
+    targets.write_text(
+        "COMP_TYPE,TIME_ALLOWED_HRS,CLOCK\nLEAKAGE,24,WORKING\nNO WATER,12,24X7\n",
+        encoding="utf-8",
+    )
+
+    pd.DataFrame(
+        [
+            {
+                "COMP_NO": "IP_1",
+                "REG_DT": "10-08-2026 10:00",
+                "CLOSE_DT": "13-08-2026 12:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "APP",
+                "CONSUMER": "C1",
+                "MOBILE": "9000000201",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "10-08-2026 12:00",
+            },
+            {
+                "COMP_NO": "IP_2",
+                "REG_DT": "10-08-2026 11:00",
+                "CLOSE_DT": "13-08-2026 14:00",
+                "COMP_TYPE": "LEAKAGE",
+                "ZONE": "ZONE 4",
+                "STATUS": "CLOSED",
+                "SOURCE": "CALL",
+                "CONSUMER": "C2",
+                "MOBILE": "9000000202",
+                "LOCALITY": "Mahakal",
+                "RESOLVED_DT": "10-08-2026 14:00",
+            },
+            {
+                "COMP_NO": "IP_3",
+                "REG_DT": "11-08-2026 09:00",
+                "CLOSE_DT": "",
+                "COMP_TYPE": "NO WATER",
+                "ZONE": "ZONE 1",
+                "STATUS": "OPEN",
+                "SOURCE": "APP",
+                "CONSUMER": "C3",
+                "MOBILE": "9000000203",
+                "LOCALITY": "Freeganj",
+                "RESOLVED_DT": "",
+            },
+        ]
+    ).to_csv(raw_dir / "KJSL_complaints_2026_08.csv", index=False)
+
+    cfg = Settings(
+        app_env="testing",
+        duckdb_path=tmp_path / "warehouse" / "inc_parity.duckdb",
+        data_raw_dir=raw_dir,
+        data_staging_dir=tmp_path / "data" / "staging",
+        data_validated_dir=tmp_path / "data" / "validated",
+        data_rejected_dir=tmp_path / "data" / "rejected",
+        data_processed_dir=tmp_path / "data" / "processed",
+        parquet_dir=tmp_path / "data" / "processed",
+        targets_file=targets,
+        log_dir=tmp_path / "logs",
+        app_log_file=tmp_path / "logs" / "app.log",
+        ingestion_log_dir=tmp_path / "logs" / "ingestion",
+        reports_dir=tmp_path / "reports",
+        snapshots_dir=tmp_path / "reports" / "snapshots",
+        as_of_timestamp="2026-09-01 00:00:00",
+    )
+    ingest_all_months(settings=cfg)
+    transform_complaints(settings=cfg)
+    build_warehouse(settings=cfg)
+
+    bd = get_incident_breakdown(group_by="reporting_month", db_path=cfg.duckdb_path)
+    assert {"within_sla_incidents", "late_incidents", "median_resolution_hours"} <= set(bd.columns)
+
+    cat_df = get_incident_sla_by_category(db_path=cfg.duckdb_path)
+    assert set(cat_df["category"]) == {"LEAKAGE", "NO WATER"}
+    assert int(cat_df["associated_complaints"].sum()) == 3
+
+    zone_df = get_incident_zone_ranking(db_path=cfg.duckdb_path)
+    assert set(zone_df["zone"]) == {"ZONE 1", "ZONE 4"}
+
+    leak_trend = get_leakage_incident_monthly_trend(db_path=cfg.duckdb_path)
+    assert len(leak_trend) == 1
+
+    inc_backlog = get_incident_backlog_kpis(db_path=cfg.duckdb_path)
+    assert inc_backlog["open_incidents"] == 1
+    assert inc_backlog["overdue_incidents"] == 1
+
+    age_df = get_incident_ageing_breakdown(db_path=cfg.duckdb_path)
+    assert int(age_df["open_incidents"].sum()) == 1
+
+    overdue_df = get_overdue_incidents(db_path=cfg.duckdb_path)
+    assert len(overdue_df) == 1
+    assert overdue_df.iloc[0]["zone_name"] == "ZONE 1"
+
+    zone_pend = get_incident_zone_pending_summary(db_path=cfg.duckdb_path)
+    assert int(zone_pend["overdue_incidents"].sum()) == 1

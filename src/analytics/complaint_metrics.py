@@ -12,6 +12,7 @@ from typing import Any
 
 import pandas as pd
 
+from src.analytics.measures import open_backlog_sql, volume_sql, within_time_allowed_pct_sql
 from src.database.connection import duckdb_connection
 from src.utils.config import get_settings
 
@@ -117,10 +118,10 @@ def get_complaint_kpis(
         row = conn.execute(
             f"""
             SELECT
-                COUNT(*) AS total_complaints,
-                COUNT(*) AS registered_complaints,
+                {volume_sql()} AS total_complaints,
+                {volume_sql()} AS registered_complaints,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved_complaints,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS open_complaints,
+                {open_backlog_sql()} AS open_complaints,
                 COUNT(*) FILTER (WHERE status = 'IN PROGRESS') AS in_progress_complaints,
                 COUNT(*) FILTER (WHERE channel_count > 1) AS multi_channel_complaints
             FROM fact_complaints
@@ -163,9 +164,9 @@ def get_monthly_complaint_trend(
             f"""
             SELECT
                 reporting_month,
-                COUNT(*) AS registered,
+                {volume_sql()} AS registered,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending,
+                {open_backlog_sql()} AS pending,
                 COUNT(*) FILTER (WHERE is_overdue) AS overdue
             FROM fact_complaints
             WHERE {where_sql}
@@ -200,9 +201,9 @@ def get_category_distribution(
             f"""
             SELECT
                 category,
-                COUNT(*) AS total_complaints,
+                {volume_sql()} AS total_complaints,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved_complaints,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending_complaints,
+                {open_backlog_sql()} AS pending_complaints,
                 ROUND(100.0 * COUNT(*) / NULLIF(SUM(COUNT(*)) OVER (), 0), 1) AS share_pct
             FROM fact_complaints
             WHERE {where_sql}
@@ -237,9 +238,9 @@ def get_source_distribution(
             f"""
             SELECT
                 primary_source AS source,
-                COUNT(*) AS total_complaints,
+                {volume_sql()} AS total_complaints,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved_complaints,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending_complaints,
+                {open_backlog_sql()} AS pending_complaints,
                 ROUND(100.0 * COUNT(*) / NULLIF(SUM(COUNT(*)) OVER (), 0), 1) AS share_pct
             FROM fact_complaints
             WHERE {where_sql}
@@ -312,15 +313,11 @@ def get_top_localities(
             SELECT
                 locality,
                 {zone_col} AS zone,
-                COUNT(*) AS total_complaints,
+                {volume_sql()} AS total_complaints,
                 COUNT(*) FILTER (WHERE is_resolved) AS resolved_complaints,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending_complaints,
+                {open_backlog_sql()} AS pending_complaints,
                 COUNT(*) FILTER (WHERE is_overdue) AS overdue_complaints,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_resolved AND is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS sla_compliance_pct
+                {within_time_allowed_pct_sql()} AS sla_compliance_pct
             FROM fact_complaints
             WHERE {where_sql}
             GROUP BY locality, {zone_col}

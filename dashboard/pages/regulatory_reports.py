@@ -11,6 +11,7 @@ from src.reporting.monthly_return import (
     compute_monthly_zone_breakdown,
     export_monthly_return_bundle,
     get_monthly_snapshot,
+    get_monthly_zone_snapshot,
     list_filed_months,
 )
 from src.reporting.weekly_report import export_weekly_report_bundle, generate_weekly_report
@@ -86,8 +87,12 @@ def render(db_path: Path, settings: Settings, filters: DashboardFilters) -> None
             get_monthly_snapshot, db_path=db_path, reporting_month=selected_month
         )
         zone_df = run_cached_query(
-            compute_monthly_zone_breakdown, db_path=db_path, reporting_month=selected_month
+            get_monthly_zone_snapshot, db_path=db_path, reporting_month=selected_month
         )
+        if zone_df.empty:
+            zone_df = run_cached_query(
+                compute_monthly_zone_breakdown, db_path=db_path, reporting_month=selected_month
+            )
 
         st.markdown(f"##### Official Monthly Return – {selected_month} (Immutable Snapshot)")
         st.dataframe(

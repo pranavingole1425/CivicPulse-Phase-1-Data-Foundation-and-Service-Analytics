@@ -1,6 +1,40 @@
 # How to Run CivicPulse Phase 1
 
-This guide walks through running the complete CivicPulse pipeline, analytics warehouse, automated tests, and 8-page Streamlit dashboard from a fresh clone of the GitHub repository.
+This guide walks through running the complete CivicPulse pipeline, analytics warehouse, automated tests, and 8-page Streamlit dashboard in **VS Code** or from a fresh clone of the GitHub repository.
+
+---
+
+## Quick Start: Run on VS Code (Windows Terminal)
+
+Open the project folder in VS Code (`File → Open Folder...`), open the integrated terminal (`Ctrl + ~`), and run these 4 steps:
+
+**Step 1. Enter the repository folder** (replace the path with your local clone location):
+```powershell
+cd "<path-to>\CivicPulse Phase 1 Data Foundation and Service Analytics"
+```
+
+**Step 2. Check the folder contents:**
+```powershell
+dir
+```
+Confirm you see:
+- `app.py`
+- `requirements.txt`
+- `.venv` (created in Section 3 below if cloning fresh)
+- `README.md`
+
+**Step 3. Activate the virtual environment:**
+```powershell
+.venv\Scripts\Activate
+```
+*(If PowerShell blocks `Activate.ps1`, run `.\.venv\Scripts\python.exe -m streamlit run app.py` directly instead of activating.)*
+
+**Step 4. Run Streamlit:**
+```powershell
+python -m streamlit run app.py
+```
+
+Open **`http://localhost:8501`** in your browser. On a fresh clone, `app.py` automatically builds `data/warehouse/civicpulse.duckdb` and all 12 immutable monthly snapshots from the tracked PII-free Parquet files under `data/processed/` before rendering the dashboard.
 
 ---
 
@@ -81,15 +115,19 @@ Place monthly files named `KJSL_complaints_YYYY_MM.csv` inside `data/raw/` along
 
 ## 5. Launch the Interactive Streamlit Dashboard
 
-### Windows (PowerShell)
+### Windows (PowerShell / VS Code Terminal)
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run dashboard/app.py
+.venv\Scripts\Activate
+python -m streamlit run app.py
 ```
+*(Or without activating: `.\.venv\Scripts\python.exe -m streamlit run app.py`.)*
 
 ### Linux / macOS
 ```bash
-.venv/bin/python -m streamlit run dashboard/app.py
+.venv/bin/python -m streamlit run app.py
 ```
+
+> **Note:** `app.py` is the root entrypoint (also used for Streamlit Community Cloud deployments) and delegates to `dashboard/app.py`. Running `streamlit run dashboard/app.py` works identically when the DuckDB warehouse is already built.
 
 Open **`http://localhost:8501`** in your browser.
 - Use the left sidebar to switch across **Pages 1–8** and filter by date range, reporting month, complaint category, or zone.
@@ -145,5 +183,5 @@ To run the FastAPI server directly without Docker:
 | :--- | :--- |
 | `can't open file 'C:\Users\...\run_pipeline.py': No such file or directory` | `cd` into the cloned `CivicPulse-Phase-1-Data-Foundation-and-Service-Analytics` directory first. |
 | `Activate.ps1 cannot be loaded because running scripts is disabled` | Invoke `.\.venv\Scripts\python.exe` directly or use `.\run.cmd pipeline` instead of activating `.ps1`. |
-| `DuckDB warehouse not found` when opening Streamlit | Run `.\.venv\Scripts\python.exe run_pipeline.py --all` once before launching `streamlit run dashboard/app.py`. |
+| `DuckDB warehouse not found` when opening Streamlit | Run `python -m streamlit run app.py` (auto-builds from tracked Parquet files) or run `.\.venv\Scripts\python.exe run_pipeline.py --all`. |
 | DuckDB lock error | Close any other running Streamlit / DuckDB process or pass `--db-path <other-file.duckdb>`. |

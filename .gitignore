@@ -47,9 +47,12 @@ data/warehouse/*
 *.xlsx
 *.xls
 
-# Allow targets CSV, synthetic raw complaint CSVs, and PII-free processed Parquets
+# Allow targets CSV, synthetic raw complaint CSVs, and PII-free cleaned/processed outputs
 !data/raw/KJSL_complaints_targets.csv
 !data/raw/KJSL_complaints_*.csv
+!data/validated/cleaned_*.csv
+!data/validated/cleaning_manifest.csv
+!data/validated/cleaning_report.md
 !data/processed/validated_complaints.parquet
 !data/processed/fact_complaints.parquet
 !data/processed/fact_incidents.parquet

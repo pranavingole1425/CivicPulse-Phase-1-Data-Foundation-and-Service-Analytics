@@ -17,6 +17,13 @@ from typing import Any
 
 import pandas as pd
 
+from src.analytics.measures import (
+    median_time_to_close_sql,
+    open_backlog_sql,
+    p90_time_to_close_sql,
+    volume_sql,
+    within_time_allowed_pct_sql,
+)
 from src.database.connection import duckdb_connection
 from src.transformation.sla_calculator import evaluate_sla_outcome
 from src.utils.config import Settings, get_settings
@@ -278,22 +285,18 @@ def get_incident_summary(
         row = conn.execute(
             f"""
             SELECT
-                COUNT(*) AS total_incidents,
+                {volume_sql()} AS total_incidents,
                 COALESCE(SUM(complaint_count), 0) AS total_associated_complaints,
                 COUNT(*) FILTER (WHERE complaint_count > 1) AS multi_complaint_incidents,
                 COALESCE(SUM(complaint_count) FILTER (WHERE complaint_count > 1), 0)
                     AS complaints_in_multi_incidents,
                 COUNT(*) FILTER (WHERE incident_status = 'RESOLVED') AS resolved_incidents,
-                COUNT(*) FILTER (WHERE incident_status = 'OPEN') AS open_incidents,
+                {open_backlog_sql(level="incident")} AS open_incidents,
                 COUNT(*) FILTER (WHERE is_overdue) AS overdue_incidents,
                 COUNT(*) FILTER (WHERE is_within_sla IS TRUE) AS within_sla_incidents,
                 COUNT(*) FILTER (WHERE is_late IS TRUE) AS late_incidents,
-                ROUND(MEDIAN(duration_hours) FILTER (WHERE incident_status = 'RESOLVED'), 2)
-                    AS median_resolution_hours,
-                ROUND(
-                    QUANTILE_CONT(duration_hours, 0.90) FILTER (WHERE incident_status = 'RESOLVED'),
-                    2
-                ) AS p90_resolution_hours
+                {median_time_to_close_sql(level="incident")} AS median_resolution_hours,
+                {p90_time_to_close_sql(level="incident")} AS p90_resolution_hours
             FROM fact_incidents
             WHERE {where_sql}
             """,
@@ -352,16 +355,17 @@ def get_incident_breakdown(
             f"""
             SELECT
                 {group_by} AS group_key,
-                COUNT(*) AS total_incidents,
+                {volume_sql()} AS total_incidents,
                 COALESCE(SUM(complaint_count), 0) AS associated_complaints,
                 COUNT(*) FILTER (WHERE complaint_count > 1) AS multi_complaint_incidents,
                 COUNT(*) FILTER (WHERE incident_status = 'RESOLVED') AS resolved_incidents,
-                COUNT(*) FILTER (WHERE incident_status = 'OPEN') AS open_incidents,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS sla_compliance_pct
+                {open_backlog_sql(level="incident")} AS open_incidents,
+                {within_time_allowed_pct_sql(level="incident")} AS sla_compliance_pct,
+                COUNT(*) FILTER (WHERE is_within_sla IS TRUE)::INTEGER AS within_sla_incidents,
+                COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_incidents,
+                COUNT(*) FILTER (WHERE is_overdue)::INTEGER AS overdue_incidents,
+                {median_time_to_close_sql(level="incident")} AS median_resolution_hours,
+                {p90_time_to_close_sql(level="incident")} AS p90_resolution_hours
             FROM fact_incidents
             WHERE {where_sql}
             GROUP BY {group_by}
@@ -415,10 +419,15 @@ def get_multi_complaint_incidents(
                 first_reg_dt,
                 last_reg_dt,
                 complaint_count,
+                required_resolved_count,
                 resolved_complaint_count,
                 pending_complaint_count,
+                resolved_pct,
                 incident_status,
-                duration_hours
+                incident_stop_dt,
+                duration_hours,
+                time_allowed_hrs,
+                is_within_sla
             FROM fact_incidents
             WHERE {where_sql}
               AND {extra_sql}
@@ -457,37 +466,431 @@ def get_leakage_incident_ranking(
                 ROW_NUMBER() OVER (
                     ORDER BY
                         COUNT(*) FILTER (WHERE is_late IS TRUE) DESC,
-                        ROUND(
-                            100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                            / NULLIF(COUNT(*) FILTER (WHERE is_within_sla IS NOT NULL), 0),
-                            1
-                        ) ASC,
+                        {within_time_allowed_pct_sql(level="incident")} ASC,
                         {zone_col}
                 )::INTEGER AS miss_rank,
                 {zone_col} AS zone,
-                COUNT(*)::INTEGER AS total_leakage_incidents,
+                {volume_sql(cast_int=True)} AS total_leakage_incidents,
                 COUNT(*) FILTER (WHERE incident_status = 'RESOLVED')::INTEGER
                     AS resolved_incidents,
                 COUNT(*) FILTER (WHERE is_within_sla IS TRUE)::INTEGER
                     AS within_sla_incidents,
                 COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_leakage_incidents,
-                COUNT(*) FILTER (WHERE incident_status = 'OPEN')::INTEGER AS open_incidents,
-                ROUND(
-                    100.0 * COUNT(*) FILTER (WHERE is_within_sla IS TRUE)
-                    / NULLIF(COUNT(*) FILTER (WHERE is_within_sla IS NOT NULL), 0),
-                    1
-                ) AS incident_leakage_sla_pct,
-                ROUND(MEDIAN(duration_hours) FILTER (WHERE incident_status = 'RESOLVED'), 2)
-                    AS median_working_hrs,
-                ROUND(
-                    QUANTILE_CONT(duration_hours, 0.90)
-                        FILTER (WHERE incident_status = 'RESOLVED'),
-                    2
-                ) AS p90_working_hrs
+                {open_backlog_sql(level="incident", cast_int=True)} AS open_incidents,
+                {within_time_allowed_pct_sql(level="incident")} AS incident_leakage_sla_pct,
+                {median_time_to_close_sql(level="incident")} AS median_working_hrs,
+                {p90_time_to_close_sql(level="incident")} AS p90_working_hrs
             FROM fact_incidents
             WHERE {where_sql}
             GROUP BY {zone_col}
             ORDER BY late_leakage_incidents DESC, incident_leakage_sla_pct ASC, zone
+            """,
+            params,
+        ).df()
+
+
+_INCIDENT_AGE_BUCKET_SQL = """
+CASE
+    WHEN raw_elapsed_hours <= 24.0 THEN '0-24h'
+    WHEN raw_elapsed_hours <= 48.0 THEN '24-48h'
+    WHEN raw_elapsed_hours <= 72.0 THEN '48-72h'
+    WHEN raw_elapsed_hours <= 168.0 THEN '3-7d'
+    ELSE '>7d'
+END
+"""
+
+
+def get_incident_sla_by_category(
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> pd.DataFrame:
+    """Return incident-level SLA compliance, counts, median, and P90 hours by category."""
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                category,
+                MAX(time_allowed_hrs) AS time_allowed_hrs,
+                MAX(clock_type) AS clock_type,
+                {volume_sql(cast_int=True)} AS total_incidents,
+                COALESCE(SUM(complaint_count), 0)::INTEGER AS associated_complaints,
+                COUNT(*) FILTER (WHERE incident_status = 'RESOLVED')::INTEGER
+                    AS resolved_incidents,
+                COUNT(*) FILTER (WHERE is_within_sla IS TRUE)::INTEGER AS within_sla_incidents,
+                COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_incidents,
+                {open_backlog_sql(level="incident", cast_int=True)} AS open_incidents,
+                {within_time_allowed_pct_sql(level="incident")} AS sla_compliance_pct,
+                {median_time_to_close_sql(level="incident")} AS median_resolution_hours,
+                {p90_time_to_close_sql(level="incident")} AS p90_resolution_hours
+            FROM fact_incidents
+            WHERE {where_sql}
+            GROUP BY category
+            ORDER BY sla_compliance_pct ASC, late_incidents DESC, category
+            """,
+            params,
+        ).df()
+
+
+def get_incident_zone_ranking(
+    use_zone_group: bool = False,
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+) -> pd.DataFrame:
+    """Return ranked zone performance across all incidents and leakage incidents."""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                ROW_NUMBER() OVER (
+                    ORDER BY
+                        {within_time_allowed_pct_sql(level="incident")} ASC,
+                        COUNT(*) FILTER (WHERE is_late IS TRUE) DESC,
+                        {zone_col}
+                )::INTEGER AS rank_worst_first,
+                {zone_col} AS zone,
+                {volume_sql(cast_int=True)} AS total_incidents,
+                COALESCE(SUM(complaint_count), 0)::INTEGER AS associated_complaints,
+                COUNT(*) FILTER (WHERE incident_status = 'RESOLVED')::INTEGER
+                    AS resolved_incidents,
+                {open_backlog_sql(level="incident", cast_int=True)} AS open_incidents,
+                COUNT(*) FILTER (WHERE is_overdue)::INTEGER AS overdue_incidents,
+                COUNT(*) FILTER (WHERE is_within_sla IS TRUE)::INTEGER AS within_sla_incidents,
+                COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_incidents,
+                {within_time_allowed_pct_sql(level="incident")} AS sla_compliance_pct,
+                COUNT(*) FILTER (WHERE category = 'LEAKAGE')::INTEGER AS total_leakage_incidents,
+                COUNT(*) FILTER (WHERE category = 'LEAKAGE' AND is_late IS TRUE)::INTEGER
+                    AS late_leakage_incidents,
+                {within_time_allowed_pct_sql(level="incident", extra_filter="category = 'LEAKAGE'")}
+                    AS leakage_sla_pct,
+                {median_time_to_close_sql(level="incident")} AS median_resolution_hours,
+                {p90_time_to_close_sql(level="incident")} AS p90_resolution_hours
+            FROM fact_incidents
+            WHERE {where_sql}
+            GROUP BY {zone_col}
+            ORDER BY sla_compliance_pct ASC, late_incidents DESC, zone
+            """,
+            params,
+        ).df()
+
+
+def get_incident_resolution_time_samples(
+    limit: int = 10000,
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> pd.DataFrame:
+    """Return resolved incident durations for distribution plots."""
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                category,
+                zone_name,
+                duration_hours,
+                time_allowed_hrs,
+                is_within_sla
+            FROM fact_incidents
+            WHERE {where_sql}
+              AND incident_status = 'RESOLVED'
+              AND duration_hours IS NOT NULL
+            LIMIT ?
+            """,
+            [*params, limit],
+        ).df()
+
+
+def get_leakage_incident_monthly_trend(
+    use_zone_group: bool = False,
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+) -> pd.DataFrame:
+    """Return 12-month incident-level leakage SLA trend across zones."""
+    del categories  # Scoped strictly to LEAKAGE incidents
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        ["LEAKAGE"],
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                reporting_month,
+                {zone_col} AS zone,
+                {volume_sql(cast_int=True)} AS total_leakage_incidents,
+                COUNT(*) FILTER (WHERE incident_status = 'RESOLVED')::INTEGER
+                    AS resolved_incidents,
+                COUNT(*) FILTER (WHERE is_late IS TRUE)::INTEGER AS late_incidents,
+                {within_time_allowed_pct_sql(level="incident")} AS incident_leakage_sla_pct
+            FROM fact_incidents
+            WHERE {where_sql}
+            GROUP BY reporting_month, {zone_col}
+            ORDER BY reporting_month, zone
+            """,
+            params,
+        ).df()
+
+
+def get_incident_backlog_kpis(
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> dict[str, Any]:
+    """Compute incident-level open backlog, overdue count, and age KPIs."""
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        row = conn.execute(
+            f"""
+            SELECT
+                COUNT(*) FILTER (WHERE incident_status = 'OPEN')::INTEGER AS open_incidents,
+                COUNT(*) FILTER (WHERE incident_status = 'OPEN' AND is_overdue)::INTEGER
+                    AS overdue_incidents,
+                ROUND(
+                    MEDIAN(raw_elapsed_hours) FILTER (WHERE incident_status = 'OPEN'),
+                    1
+                ) AS median_open_age_hours,
+                ROUND(
+                    MAX(raw_elapsed_hours) FILTER (WHERE incident_status = 'OPEN'),
+                    1
+                ) AS max_open_age_hours
+            FROM fact_incidents
+            WHERE {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+    open_inc = int(row[0] or 0)
+    overdue_inc = int(row[1] or 0)
+    overdue_share = round((overdue_inc / open_inc) * 100.0, 1) if open_inc > 0 else 0.0
+    return {
+        "open_incidents": open_inc,
+        "overdue_incidents": overdue_inc,
+        "overdue_share_pct": overdue_share,
+        "median_open_age_hours": float(row[2] or 0.0),
+        "max_open_age_hours": float(row[3] or 0.0),
+    }
+
+
+def get_incident_ageing_breakdown(
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> pd.DataFrame:
+    """Return open incident counts by ageing bucket (`0-24h` through `>7d`)."""
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            WITH bucketed AS (
+                SELECT
+                    {_INCIDENT_AGE_BUCKET_SQL} AS ageing_bucket,
+                    is_overdue
+                FROM fact_incidents
+                WHERE {where_sql}
+                  AND incident_status = 'OPEN'
+            )
+            SELECT
+                ageing_bucket,
+                COUNT(*)::INTEGER AS open_incidents,
+                COUNT(*) FILTER (WHERE is_overdue)::INTEGER AS overdue_incidents
+            FROM bucketed
+            GROUP BY ageing_bucket
+            ORDER BY
+                CASE ageing_bucket
+                    WHEN '0-24h' THEN 1
+                    WHEN '24-48h' THEN 2
+                    WHEN '48-72h' THEN 3
+                    WHEN '3-7d' THEN 4
+                    ELSE 5
+                END
+            """,
+            params,
+        ).df()
+
+
+def get_overdue_incidents(
+    limit: int = 200,
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+    ageing_buckets: list[str] | None = None,
+    search_text: str | None = None,
+) -> pd.DataFrame:
+    """Return open overdue incidents ordered oldest first (`first_reg_dt ASC`)."""
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    extra_clauses: list[str] = []
+    extra_params: list[Any] = []
+    if ageing_buckets:
+        placeholders = ", ".join(["?"] * len(ageing_buckets))
+        extra_clauses.append(f"ageing_bucket IN ({placeholders})")
+        extra_params.extend(ageing_buckets)
+    if search_text and search_text.strip():
+        pattern = f"%{search_text.strip().lower()}%"
+        extra_clauses.append(
+            "(LOWER(incident_id) LIKE ? OR LOWER(locality) LIKE ? OR LOWER(category) LIKE ?)"
+        )
+        extra_params.extend([pattern, pattern, pattern])
+
+    extra_sql = ("WHERE " + " AND ".join(extra_clauses)) if extra_clauses else ""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            WITH overdue_base AS (
+                SELECT
+                    incident_id,
+                    {zone_col} AS zone_name,
+                    locality,
+                    category,
+                    complaint_count,
+                    resolved_complaint_count,
+                    pending_complaint_count,
+                    first_reg_dt,
+                    time_allowed_hrs,
+                    clock_type,
+                    ROUND(raw_elapsed_hours, 1) AS age_hours,
+                    {_INCIDENT_AGE_BUCKET_SQL} AS ageing_bucket
+                FROM fact_incidents
+                WHERE {where_sql}
+                  AND incident_status = 'OPEN'
+                  AND is_overdue
+            )
+            SELECT *
+            FROM overdue_base
+            {extra_sql}
+            ORDER BY first_reg_dt ASC, incident_id ASC
+            LIMIT ?
+            """,
+            [*params, *extra_params, limit],
+        ).df()
+
+
+def get_incident_zone_pending_summary(
+    db_path: Path | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: list[str] | None = None,
+    zones: list[str] | None = None,
+    reporting_months: list[str] | None = None,
+    use_zone_group: bool = False,
+) -> pd.DataFrame:
+    """Return open and overdue incident counts and open age summary by zone."""
+    zone_col = "zone_group" if use_zone_group else "zone_name"
+    where_sql, params = _build_incident_where_clause(
+        start_date,
+        end_date,
+        categories,
+        zones,
+        reporting_months,
+        use_zone_group=use_zone_group,
+    )
+    target = db_path or get_settings().duckdb_path
+    with duckdb_connection(db_path=target, read_only=True) as conn:
+        return conn.execute(
+            f"""
+            SELECT
+                {zone_col} AS zone_name,
+                COUNT(*) FILTER (WHERE incident_status = 'OPEN')::INTEGER AS open_incidents,
+                COUNT(*) FILTER (WHERE incident_status = 'OPEN' AND is_overdue)::INTEGER
+                    AS overdue_incidents,
+                ROUND(
+                    MEDIAN(raw_elapsed_hours) FILTER (WHERE incident_status = 'OPEN'),
+                    1
+                ) AS median_open_age_hours,
+                ROUND(
+                    MAX(raw_elapsed_hours) FILTER (WHERE incident_status = 'OPEN'),
+                    1
+                ) AS max_open_age_hours
+            FROM fact_incidents
+            WHERE {where_sql}
+            GROUP BY {zone_col}
+            ORDER BY overdue_incidents DESC, open_incidents DESC, zone_name
             """,
             params,
         ).df()

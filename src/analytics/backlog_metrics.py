@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 
 from src.analytics.complaint_metrics import build_complaint_where_clause
+from src.analytics.measures import open_backlog_sql
 from src.database.connection import duckdb_connection
 from src.utils.config import get_settings
 
@@ -35,8 +36,8 @@ def get_backlog_kpis(
         row = conn.execute(
             f"""
             SELECT
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending_complaints,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS open_backlog,
+                {open_backlog_sql()} AS pending_complaints,
+                {open_backlog_sql()} AS open_backlog,
                 COUNT(*) FILTER (WHERE is_overdue) AS overdue_complaints,
                 ROUND(MEDIAN(age_hours) FILTER (WHERE NOT is_resolved), 1) AS median_open_age_hours,
                 ROUND(MAX(age_hours) FILTER (WHERE NOT is_resolved), 1) AS max_open_age_hours
@@ -255,7 +256,7 @@ def get_zone_pending_summary(
             f"""
             SELECT
                 {zone_col} AS zone_name,
-                COUNT(*) FILTER (WHERE NOT is_resolved) AS pending_complaints,
+                {open_backlog_sql()} AS pending_complaints,
                 COUNT(*) FILTER (WHERE is_overdue) AS overdue_complaints,
                 ROUND(MEDIAN(age_hours) FILTER (WHERE NOT is_resolved), 1) AS median_open_age_hours,
                 ROUND(MAX(age_hours) FILTER (WHERE NOT is_resolved), 1) AS max_open_age_hours
